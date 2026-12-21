@@ -1,0 +1,37 @@
+# BRS Telangana API (backend) – rules for this folder only.
+# Self-contained, so backend/ stays safe even if it is moved to its own repository.
+
+# Dependencies
+/node_modules
+
+# Secrets — real environment files and keys are never committed
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Test and coverage output
+coverage/
+.jest-cache/
+
+# Logs and runtime data
+logs/
+*.log
+npm-debug.log*
+uploads/
+tmp/
+
+# Database dumps
+*.sql.gz
+*.dump
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
