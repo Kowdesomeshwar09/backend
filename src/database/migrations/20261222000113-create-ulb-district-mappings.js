@@ -1,0 +1,89 @@
+'use strict';
+
+/**
+ * M2 geography schema, gate G1 (written for review; NOT executed): `ulb_district_mappings`.
+ *
+ * Purpose: ULB <-> district, the authoritative relationship (D4).
+ * Source of truth: documentation/M2_IMPLEMENTATION_PROPOSAL.md revision 4 (§2.3, D4, D12).
+ * Conventions (M1): BIGINT UNSIGNED ids, utf8mb4_unicode_ci, InnoDB, UTC,
+ * all FKs ON DELETE RESTRICT ON UPDATE RESTRICT, names uq_/ix_/fk_/ck_.
+ *
+ * Empty at first load unless the LGD report is supplied. VERIFIED rows only from LGD (D12: no DERIVED rows from TGRAC).
+ *
+ * MySQL DDL is not transactional: if any step after CREATE TABLE fails, up()
+ * drops the half-built table so the migration can be fixed and run again.
+ */
+const TABLE = 'ulb_district_mappings';
+
+module.exports = {
+  async up(queryInterface, Sequelize) {
+    await queryInterface.createTable(
+      TABLE,
+      {
+        id: { type: Sequelize.BIGINT.UNSIGNED, autoIncrement: true, primaryKey: true, allowNull: false },
+        urban_local_body_id: { type: Sequelize.BIGINT.UNSIGNED, allowNull: false },
+        district_id: { type: Sequelize.BIGINT.UNSIGNED, allowNull: false },
+        verification_status: { type: Sequelize.ENUM('VERIFIED', 'DERIVED', 'UNVERIFIED'), allowNull: false, comment: 'Part of the unique key: VERIFIED and DERIVED rows for one pair coexist' },
+        basis: { type: Sequelize.STRING(255), allowNull: false, comment: 'How the link was obtained, in words' },
+        link_status: { type: Sequelize.ENUM('CURRENT', 'ENDED'), allowNull: false, defaultValue: 'CURRENT' },
+        valid_from: { type: Sequelize.DATEONLY, allowNull: true },
+        valid_to: { type: Sequelize.DATEONLY, allowNull: true },
+        valid_basis: { type: Sequelize.STRING(255), allowNull: true },
+        first_seen_on: { type: Sequelize.DATEONLY, allowNull: false },
+        last_seen_on: { type: Sequelize.DATEONLY, allowNull: false },
+        source_id: { type: Sequelize.BIGINT.UNSIGNED, allowNull: false },
+        created_batch_id: { type: Sequelize.BIGINT.UNSIGNED, allowNull: false },
+        updated_batch_id: { type: Sequelize.BIGINT.UNSIGNED, allowNull: true },
+        created_at: { type: Sequelize.DATE, allowNull: false, defaultValue: Sequelize.literal('CURRENT_TIMESTAMP') },
+        updated_at: { type: Sequelize.DATE, allowNull: false, defaultValue: Sequelize.literal('CURRENT_TIMESTAMP') },
+      },
+      { charset: 'utf8mb4', collate: 'utf8mb4_unicode_ci', engine: 'InnoDB' },
+    );
+
+    try {
+      // One CURRENT row per (pair, trust level); ENDED rows get NULL and never collide.
+      await queryInterface.sequelize.query(
+        "ALTER TABLE `" + TABLE + "` ADD COLUMN `is_current` TINYINT UNSIGNED " +
+          "GENERATED ALWAYS AS (IF(`link_status` = 'CURRENT', 1, NULL)) STORED NULL AFTER `link_status`",
+      );
+
+      // Unique keys and indexes (created before the FKs, so the FKs reuse them).
+      await queryInterface.addIndex(TABLE, ['urban_local_body_id', 'district_id', 'verification_status', 'is_current'], { unique: true, name: 'uq_ulb_district_mappings_pair_trust_current' });
+      await queryInterface.addIndex(TABLE, ['district_id', 'is_current'], { name: 'ix_ulb_district_mappings_district_current' });
+
+      // Foreign keys: RESTRICT both ways (proposal §5.3).
+      await queryInterface.addConstraint(TABLE, {
+        type: 'foreign key', name: 'fk_ulb_district_mappings_urban_local_body_id', fields: ['urban_local_body_id'],
+        references: { table: 'urban_local_bodies', field: 'id' }, onDelete: 'RESTRICT', onUpdate: 'RESTRICT',
+      });
+      await queryInterface.addConstraint(TABLE, {
+        type: 'foreign key', name: 'fk_ulb_district_mappings_district_id', fields: ['district_id'],
+        references: { table: 'districts', field: 'id' }, onDelete: 'RESTRICT', onUpdate: 'RESTRICT',
+      });
+      await queryInterface.addConstraint(TABLE, {
+        type: 'foreign key', name: 'fk_ulb_district_mappings_source_id', fields: ['source_id'],
+        references: { table: 'geo_sources', field: 'id' }, onDelete: 'RESTRICT', onUpdate: 'RESTRICT',
+      });
+      await queryInterface.addConstraint(TABLE, {
+        type: 'foreign key', name: 'fk_ulb_district_mappings_created_batch_id', fields: ['created_batch_id'],
+        references: { table: 'geo_import_batches', field: 'id' }, onDelete: 'RESTRICT', onUpdate: 'RESTRICT',
+      });
+      await queryInterface.addConstraint(TABLE, {
+        type: 'foreign key', name: 'fk_ulb_district_mappings_updated_batch_id', fields: ['updated_batch_id'],
+        references: { table: 'geo_import_batches', field: 'id' }, onDelete: 'RESTRICT', onUpdate: 'RESTRICT',
+      });
+
+      // CHECK constraints (enforced by MySQL 8.0.16+; development runs 8.0.44).
+      await queryInterface.sequelize.query("ALTER TABLE `" + TABLE + "` ADD CONSTRAINT `ck_ulb_district_mappings_valid_range` CHECK (valid_from IS NULL OR valid_to IS NULL OR valid_to >= valid_from)");
+      await queryInterface.sequelize.query("ALTER TABLE `" + TABLE + "` ADD CONSTRAINT `ck_ulb_district_mappings_valid_basis` CHECK ((valid_from IS NULL AND valid_to IS NULL) OR valid_basis IS NOT NULL)");
+      await queryInterface.sequelize.query("ALTER TABLE `" + TABLE + "` ADD CONSTRAINT `ck_ulb_district_mappings_seen_range` CHECK (last_seen_on >= first_seen_on)");
+    } catch (err) {
+      await queryInterface.dropTable(TABLE);
+      throw err;
+    }
+  },
+
+  async down(queryInterface) {
+    await queryInterface.dropTable(TABLE);
+  },
+};

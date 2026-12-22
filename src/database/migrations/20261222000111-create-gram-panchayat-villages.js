@@ -1,0 +1,87 @@
+'use strict';
+
+/**
+ * M2 geography schema, gate G1 (written for review; NOT executed): `gram_panchayat_villages`.
+ *
+ * Purpose: GP <-> revenue village (15,691 VERIFIED links).
+ * Source of truth: documentation/M2_IMPLEMENTATION_PROPOSAL.md revision 4 (§2.3, §5.2).
+ * Conventions (M1): BIGINT UNSIGNED ids, utf8mb4_unicode_ci, InnoDB, UTC,
+ * all FKs ON DELETE RESTRICT ON UPDATE RESTRICT, names uq_/ix_/fk_/ck_.
+ *
+ * MySQL DDL is not transactional: if any step after CREATE TABLE fails, up()
+ * drops the half-built table so the migration can be fixed and run again.
+ */
+const TABLE = 'gram_panchayat_villages';
+
+module.exports = {
+  async up(queryInterface, Sequelize) {
+    await queryInterface.createTable(
+      TABLE,
+      {
+        id: { type: Sequelize.BIGINT.UNSIGNED, autoIncrement: true, primaryKey: true, allowNull: false },
+        gram_panchayat_id: { type: Sequelize.BIGINT.UNSIGNED, allowNull: false },
+        revenue_village_id: { type: Sequelize.BIGINT.UNSIGNED, allowNull: false },
+        verification_status: { type: Sequelize.ENUM('VERIFIED', 'DERIVED', 'UNVERIFIED'), allowNull: false, comment: 'Part of the unique key: VERIFIED and DERIVED rows for one pair coexist' },
+        basis: { type: Sequelize.STRING(255), allowNull: false, comment: 'How the link was obtained, in words' },
+        link_status: { type: Sequelize.ENUM('CURRENT', 'ENDED'), allowNull: false, defaultValue: 'CURRENT' },
+        valid_from: { type: Sequelize.DATEONLY, allowNull: true },
+        valid_to: { type: Sequelize.DATEONLY, allowNull: true },
+        valid_basis: { type: Sequelize.STRING(255), allowNull: true },
+        first_seen_on: { type: Sequelize.DATEONLY, allowNull: false },
+        last_seen_on: { type: Sequelize.DATEONLY, allowNull: false },
+        source_id: { type: Sequelize.BIGINT.UNSIGNED, allowNull: false },
+        created_batch_id: { type: Sequelize.BIGINT.UNSIGNED, allowNull: false },
+        updated_batch_id: { type: Sequelize.BIGINT.UNSIGNED, allowNull: true },
+        created_at: { type: Sequelize.DATE, allowNull: false, defaultValue: Sequelize.literal('CURRENT_TIMESTAMP') },
+        updated_at: { type: Sequelize.DATE, allowNull: false, defaultValue: Sequelize.literal('CURRENT_TIMESTAMP') },
+      },
+      { charset: 'utf8mb4', collate: 'utf8mb4_unicode_ci', engine: 'InnoDB' },
+    );
+
+    try {
+      // One CURRENT row per (pair, trust level); ENDED rows get NULL and never collide.
+      await queryInterface.sequelize.query(
+        "ALTER TABLE `" + TABLE + "` ADD COLUMN `is_current` TINYINT UNSIGNED " +
+          "GENERATED ALWAYS AS (IF(`link_status` = 'CURRENT', 1, NULL)) STORED NULL AFTER `link_status`",
+      );
+
+      // Unique keys and indexes (created before the FKs, so the FKs reuse them).
+      await queryInterface.addIndex(TABLE, ['gram_panchayat_id', 'revenue_village_id', 'verification_status', 'is_current'], { unique: true, name: 'uq_gram_panchayat_villages_pair_trust_current' });
+      await queryInterface.addIndex(TABLE, ['revenue_village_id', 'is_current'], { name: 'ix_gram_panchayat_villages_revenue_village_current' });
+
+      // Foreign keys: RESTRICT both ways (proposal §5.3).
+      await queryInterface.addConstraint(TABLE, {
+        type: 'foreign key', name: 'fk_gram_panchayat_villages_gram_panchayat_id', fields: ['gram_panchayat_id'],
+        references: { table: 'gram_panchayats', field: 'id' }, onDelete: 'RESTRICT', onUpdate: 'RESTRICT',
+      });
+      await queryInterface.addConstraint(TABLE, {
+        type: 'foreign key', name: 'fk_gram_panchayat_villages_revenue_village_id', fields: ['revenue_village_id'],
+        references: { table: 'revenue_villages', field: 'id' }, onDelete: 'RESTRICT', onUpdate: 'RESTRICT',
+      });
+      await queryInterface.addConstraint(TABLE, {
+        type: 'foreign key', name: 'fk_gram_panchayat_villages_source_id', fields: ['source_id'],
+        references: { table: 'geo_sources', field: 'id' }, onDelete: 'RESTRICT', onUpdate: 'RESTRICT',
+      });
+      await queryInterface.addConstraint(TABLE, {
+        type: 'foreign key', name: 'fk_gram_panchayat_villages_created_batch_id', fields: ['created_batch_id'],
+        references: { table: 'geo_import_batches', field: 'id' }, onDelete: 'RESTRICT', onUpdate: 'RESTRICT',
+      });
+      await queryInterface.addConstraint(TABLE, {
+        type: 'foreign key', name: 'fk_gram_panchayat_villages_updated_batch_id', fields: ['updated_batch_id'],
+        references: { table: 'geo_import_batches', field: 'id' }, onDelete: 'RESTRICT', onUpdate: 'RESTRICT',
+      });
+
+      // CHECK constraints (enforced by MySQL 8.0.16+; development runs 8.0.44).
+      await queryInterface.sequelize.query("ALTER TABLE `" + TABLE + "` ADD CONSTRAINT `ck_gram_panchayat_villages_valid_range` CHECK (valid_from IS NULL OR valid_to IS NULL OR valid_to >= valid_from)");
+      await queryInterface.sequelize.query("ALTER TABLE `" + TABLE + "` ADD CONSTRAINT `ck_gram_panchayat_villages_valid_basis` CHECK ((valid_from IS NULL AND valid_to IS NULL) OR valid_basis IS NOT NULL)");
+      await queryInterface.sequelize.query("ALTER TABLE `" + TABLE + "` ADD CONSTRAINT `ck_gram_panchayat_villages_seen_range` CHECK (last_seen_on >= first_seen_on)");
+    } catch (err) {
+      await queryInterface.dropTable(TABLE);
+      throw err;
+    }
+  },
+
+  async down(queryInterface) {
+    await queryInterface.dropTable(TABLE);
+  },
+};
