@@ -230,6 +230,7 @@ function summarize(plan) {
     relationships: relationships(plan),
     acMandal: plan.stats ? plan.stats.acMandal : null,
     wardIssueRows: plan.stats ? plan.stats.wardIssueRows : null,
+    wardFlags: plan.stats ? plan.stats.wardFlags : null,
   };
 }
 
@@ -268,12 +269,14 @@ function expectationChecks(summary, expected, report) {
   report.check('every GP has villages', expected.rows.gram_panchayats, rel.gpsWithVillages);
   report.check('review items per type (§8)', sortObj(expected.reviewItems), pick(summary.reviewItems, Object.keys(sortObj(expected.reviewItems))));
   for (const [k, n] of Object.entries(expected.reviewSeverity)) report.check(`review severity ${k}`, n, summary.reviewSeverity[k] || 0);
-  const unexpected = Object.keys(summary.reviewItems).filter((k) => !(k in expected.reviewItems) && !(k in (expected.reviewItemsDerived || {})));
+  const unexpected = Object.keys(summary.reviewItems).filter((k) => !(k in expected.reviewItems));
   if (unexpected.length) report.error('EXPECTATION', `review item types without an expectation: ${unexpected.join(', ')}`);
   if (expected.wardIssueRows !== undefined) report.check('ward numbering problem rows (§8)', expected.wardIssueRows, summary.wardIssueRows);
-  for (const [name, n] of Object.entries(expected.proposalStatements || {})) {
-    const actual = name === 'WARD_NUMBERING ULBs' ? summary.reviewItems.WARD_NUMBERING || 0 : null;
-    report.check(`proposal statement: ${name}`, n, actual, 'WARNING');
+  if (expected.wardFlags) {
+    const wf = summary.wardFlags || {};
+    report.check('ward-numbering ULBs flagged (F1: research list ∪ ward issue file)', expected.wardFlags.ulbs, wf.ulbs);
+    report.check('ULBs in the research ward list (m2_final_audit.json)', expected.wardFlags.researchList, wf.researchList);
+    report.check('ULBs in the ward issue file (wards_issues.csv)', expected.wardFlags.issueFileUlbs, wf.issueFileUlbs);
   }
 }
 

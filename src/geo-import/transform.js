@@ -561,7 +561,7 @@ function buildUlbs(plan, f, ctx) {
   }
 }
 
-function buildWards(plan, f, ctx) {
+function buildWards(plan, f, ctx, research) {
   const perUlb = new Map();
   for (const s of f.wards.rows) {
     const rec = s.record;
@@ -590,18 +590,118 @@ function buildWards(plan, f, ctx) {
     const code = cleanText(s.record.ulb_lgd_code);
     if (!perUlb.has(code)) review(plan, { type: 'ULB_WITHOUT_WARDS', severity: 'INFO', entityType: 'urban_local_bodies', entityKey: code, file: f.ulbs, line: s.line, sourceRow: s.record, resolution: 'LGD lists no wards for this ULB' });
   }
-  const issues = new Map();
-  for (const s of f.wards_issues.rows) {
-    const code = cleanText(s.record.ulb_lgd_code);
-    issues.set(code, [...(issues.get(code) || []), s]);
-  }
-  for (const [code, list] of issues) {
-    if (!ctx.ulbs.has(code)) { plan.issue('ERROR', 'MISSING_MAPPING', `ward issues for unknown ULB ${code}`, { file: f.wards_issues.rel, line: list[0].line }); continue; }
-    review(plan, { type: 'WARD_NUMBERING', severity: 'OPEN', entityType: 'urban_local_bodies', entityKey: code, file: f.wards_issues, line: list[0].line,
-      sourceRow: list.map((s) => s.record), resolution: 'Ward numbers kept as LGD publishes them (D8); confirm with the ULB / MAUD' });
-  }
+  buildWardFlags(plan, f, ctx, research);
   ctx.wardIssueRows = f.wards_issues.rows.length;
   ctx.ulbsWithoutWards = [...ctx.ulbs].filter((c) => !perUlb.has(c)).length;
+}
+
+/**
+ * Ward-numbering review flags (decision F1, 22-12-2026): one OPEN item for
+ * every ULB named EITHER by the research list (m2_final_audit.json
+ * tasks.8_wards.ulbs_to_check) OR by the ward issue file (wards_issues.csv).
+ *
+ *   in both lists            WARD_NUMBERING             issues from both sources, each kept as published
+ *   research list only       WARD_NUMBERS_MISSING       the numbers the research reports as missing
+ *   ward issue file only     WARD_RESEARCH_DISCREPANCY  the file's issues; the difference stays OPEN
+ *
+ * Nothing here adds, changes or renumbers a ward: each research claim is only
+ * CHECKED against the LGD ward file (a "missing" number must be absent, a
+ * "repeated" number must occur at least twice). A claim the ward file does
+ * not bear out is an ERROR, never silently accepted or dropped.
+ */
+const WARD_FLAG_RESOLUTION = 'Ward numbers are kept exactly as LGD publishes them; no ward number is added, changed or renumbered. Confirm with the ULB / MAUD and record the outcome here';
+const RESEARCH_PATH = 'tasks.8_wards.ulbs_to_check';
+
+function buildWardFlags(plan, f, ctx, research) {
+  const researchFile = { rel: research ? research.rel : 'reports/m2_final_audit.json' };
+  const list = research && research.json && research.json.tasks && research.json.tasks['8_wards'] ? research.json.tasks['8_wards'].ulbs_to_check : undefined;
+  if (!list || typeof list !== 'object') {
+    plan.issue('ERROR', 'MISSING_MAPPING', `${researchFile.rel} has no ${RESEARCH_PATH}: the research list of ward-numbering ULBs is required (F1)`, { file: researchFile.rel });
+    return;
+  }
+  const ulbByName = new Map();
+  const ulbName = new Map();
+  for (const s of f.ulbs.rows) {
+    const code = cleanText(s.record.ulb_lgd_code);
+    const nm = cleanText(s.record.ulb_name_en);
+    ulbByName.set(nm, [...(ulbByName.get(nm) || []), code]);
+    ulbName.set(code, nm);
+  }
+  const numbers = new Map(); // ULB code -> ward number -> count (as published)
+  for (const s of f.wards.rows) {
+    const u = cleanText(s.record.ulb_lgd_code);
+    const n = cleanText(s.record.ward_number);
+    if (!numbers.has(u)) numbers.set(u, new Map());
+    numbers.get(u).set(n, (numbers.get(u).get(n) || 0) + 1);
+  }
+  const splitList = (v) => String(v || '').split(';').map((x) => x.trim()).filter(Boolean);
+
+  // research list: exact LGD name -> code (no fuzzy matching)
+  const researchByCode = new Map();
+  for (const [nm, claim] of Object.entries(list)) {
+    const codes = ulbByName.get(cleanText(nm)) || [];
+    if (codes.length !== 1) { plan.issue('ERROR', 'MISSING_MAPPING', `research ward ULB ${JSON.stringify(nm)} matches ${codes.length} LGD ULB names exactly`, { file: researchFile.rel }); continue; }
+    const code = codes[0];
+    const missing = splitList(claim.missing);
+    const repeated = splitList(claim.dups);
+    const have = numbers.get(code) || new Map();
+    for (const n of missing) if (have.has(n)) plan.issue('ERROR', 'INCONSISTENT', `research says ward number ${n} is missing in ${nm} (${code}), but the LGD ward file has it`, { file: researchFile.rel });
+    for (const n of repeated) if ((have.get(n) || 0) < 2) plan.issue('ERROR', 'INCONSISTENT', `research says ward number ${n} is repeated in ${nm} (${code}), but the LGD ward file has it ${have.get(n) || 0} time(s)`, { file: researchFile.rel });
+    researchByCode.set(code, { name: nm, missing, repeated });
+  }
+
+  // ward issue file
+  const fileByCode = new Map();
+  for (const s of f.wards_issues.rows) {
+    const code = cleanText(s.record.ulb_lgd_code);
+    if (!ctx.ulbs.has(code)) { plan.issue('ERROR', 'MISSING_MAPPING', `ward issues for unknown ULB ${code}`, { file: f.wards_issues.rel, line: s.line }); continue; }
+    fileByCode.set(code, [...(fileByCode.get(code) || []), s]);
+  }
+
+  const codes = [...new Set([...researchByCode.keys(), ...fileByCode.keys()])].sort();
+  const counts = { both: 0, researchOnly: 0, fileOnly: 0 };
+  for (const code of codes) {
+    const r = researchByCode.get(code) || null;
+    const rows = fileByCode.get(code) || [];
+    const issues = [];
+    const byIssue = new Map();
+    for (const s of rows) byIssue.set(s.record.issue, (byIssue.get(s.record.issue) || 0) + 1);
+    for (const [issue, n] of byIssue) issues.push({ issue, source: f.wards_issues.rel, rows: n });
+    if (r && r.repeated.length) issues.push({ issue: 'repeated ward numbers', numbers: r.repeated, source: `${researchFile.rel} ${RESEARCH_PATH}` });
+    if (r && r.missing.length) issues.push({ issue: 'missing ward numbers', numbers: r.missing, source: `${researchFile.rel} ${RESEARCH_PATH}` });
+    let type;
+    let explanation;
+    if (r && rows.length) {
+      type = 'WARD_NUMBERING';
+      counts.both += 1;
+      explanation = `Ward-numbering problems reported by both the ward issue file (${rows.length} row(s)) and the research list. Every issue is kept as its source classifies it.`;
+    } else if (r) {
+      type = 'WARD_NUMBERS_MISSING';
+      counts.researchOnly += 1;
+      explanation = `The research list reports ward number(s) ${r.missing.join(', ')} as missing${r.repeated.length ? ` and ${r.repeated.join(', ')} as repeated` : ''}; the LGD ward file was checked and has no ward with ${r.missing.length > 1 ? 'these numbers' : 'this number'}. A missing number has no ward row, so the ward issue file lists nothing for this ULB.`;
+    } else {
+      type = 'WARD_RESEARCH_DISCREPANCY';
+      counts.fileOnly += 1;
+      explanation = `The ward issue file (${f.wards_issues.rel}) lists ${rows.length} row(s) for this ULB, but the research list of ward-numbering ULBs (${researchFile.rel} ${RESEARCH_PATH}) does not name it. The two lists disagree; the importer does not decide which is right. The ward rows are loaded as published.`;
+      plan.issue('WARNING', 'RESEARCH_DISCREPANCY', `ULB ${code} (${ulbName.get(code)}) is in ${f.wards_issues.rel} but not in the research list ${RESEARCH_PATH}: flagged ${type} (OPEN), not resolved`, { file: f.wards_issues.rel, line: rows[0].line });
+    }
+    const sourceRow = {
+      ulb_lgd_code: code,
+      ulb_name_en: ulbName.get(code),
+      issue_type: type,
+      issues,
+      explanation,
+      source_reference: {
+        ward_issue_file: rows.length ? { file: f.wards_issues.rel, lines: rows.map((s) => s.line) } : null,
+        research_list: r ? { file: researchFile.rel, path: `${RESEARCH_PATH}.${r.name}`, missing: r.missing, repeated: r.repeated } : null,
+        lgd_ward_file: f.wards.rel,
+      },
+      ward_rows: rows.map((s) => s.record),
+    };
+    const file = rows.length ? f.wards_issues : researchFile;
+    review(plan, { type, severity: 'OPEN', entityType: 'urban_local_bodies', entityKey: code, file, line: rows.length ? rows[0].line : null, sourceRow, resolution: WARD_FLAG_RESOLUTION });
+  }
+  ctx.wardFlags = { ulbs: codes.length, researchList: Object.keys(list).length, issueFileUlbs: fileByCode.size, ...counts };
 }
 
 function buildConstituencies(plan, f, ctx) {
@@ -740,7 +840,7 @@ function buildPlan(inputs) {
   buildGpCoordinates(plan, f, ctx);
   buildGpVillages(plan, f, ctx);
   buildUlbs(plan, f, ctx);
-  buildWards(plan, f, ctx);
+  buildWards(plan, f, ctx, inputs.research);
   buildConstituencies(plan, f, ctx);
   buildAcMappings(plan, f, ctx);
   buildVillageNameAliases(plan, f, ctx);
@@ -749,6 +849,7 @@ function buildPlan(inputs) {
     gpCoordinates: ctx.gpCoordinates,
     acMandal: ctx.acMandal,
     wardIssueRows: ctx.wardIssueRows,
+    wardFlags: ctx.wardFlags || null,
     ulbsWithoutWards: ctx.ulbsWithoutWards,
   };
   return plan;

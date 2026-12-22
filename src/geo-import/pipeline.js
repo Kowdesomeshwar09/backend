@@ -89,7 +89,7 @@ async function dryRunOffline({ root, overlay = null, expected = null, reportDir 
       simulation = { ok: false, error: err.message };
     }
   }
-  const ctx = { batchPublicId, mode: 'DRY_RUN (offline: no database)', generatedAt: nowUtc(), source: root, overlay, manifest, files, report, simulation, verification };
+  const ctx = { batchPublicId, mode: 'DRY_RUN (offline: no database)', generatedAt: nowUtc(), source: root, overlay, manifest, files, report, plan, simulation, verification };
   const written = reportDir ? writePreview(reportDir, ctx) : null;
   return { ...prepared, batchPublicId, simulation, verification, store, written };
 }
@@ -106,7 +106,7 @@ async function dryRunDatabase({ store, root, overlay = null, expected, reportDir
     staging = await stagePlan(store, batchId, prepared.plan);
   }
   await store.update('geo_import_batches', batchId, { finished_at: nowUtc() });
-  const written = writePreview(reportDir, { batchPublicId, mode: `DRY_RUN (database ${store.database})`, generatedAt: nowUtc(), source: root, overlay, manifest: prepared.manifest, files: prepared.files, report: prepared.report, staging });
+  const written = writePreview(reportDir, { batchPublicId, mode: `DRY_RUN (database ${store.database})`, generatedAt: nowUtc(), source: root, overlay, manifest: prepared.manifest, files: prepared.files, report: prepared.report, plan: prepared.plan, staging });
   return { ...prepared, batchPublicId, staging, written };
 }
 

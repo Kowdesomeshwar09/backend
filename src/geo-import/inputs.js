@@ -51,6 +51,12 @@ const INPUTS = {
   rv_without_gp: { rel: 'reports/review/villages_without_gp.csv', cols: ['village_lgd_code', 'explanation'] },
 };
 const PARSE_LOG = 'logs/lgd_xlsx_parse_log.json';
+/**
+ * The approved research audit. Only tasks.8_wards.ulbs_to_check is read: the
+ * research list of ULBs with ward-number gaps or repeats (decision F1,
+ * 22-12-2026). It is hashed like every other input.
+ */
+const RESEARCH_AUDIT = 'reports/m2_final_audit.json';
 
 /** Where an overlay copy of `rel` would be: cleaned/X -> overlay/X, everything else keeps its relative path. */
 function overlayPath(overlay, rel) {
@@ -110,14 +116,18 @@ function loadInputs(root, overlay = null) {
   const logWhere = resolve(root, overlay, PARSE_LOG);
   const logBuf = fs.readFileSync(logWhere.path);
   const parseLog = { rel: PARSE_LOG, path: logWhere.path, fromOverlay: logWhere.fromOverlay, sha256: sha256(logBuf), json: JSON.parse(logBuf.toString('utf8')) };
-  return { root, overlay, files, parseLog };
+  const researchWhere = resolve(root, overlay, RESEARCH_AUDIT);
+  const researchBuf = fs.readFileSync(researchWhere.path);
+  const research = { rel: RESEARCH_AUDIT, path: researchWhere.path, fromOverlay: researchWhere.fromOverlay, sha256: sha256(researchBuf), json: JSON.parse(researchBuf.toString('utf8')) };
+  return { root, overlay, files, parseLog, research };
 }
 
 /** File fingerprints recorded in the batch (and re-checked by commit). */
 function fingerprint(inputs) {
   const out = Object.values(inputs.files).map((f) => ({ id: f.id, file: f.rel, fromOverlay: f.fromOverlay, path: f.path, sha256: f.sha256, rows: f.rows.length }));
   out.push({ id: 'parse_log', file: inputs.parseLog.rel, fromOverlay: inputs.parseLog.fromOverlay, path: inputs.parseLog.path, sha256: inputs.parseLog.sha256, rows: null });
+  if (inputs.research) out.push({ id: 'research_audit', file: inputs.research.rel, fromOverlay: inputs.research.fromOverlay, path: inputs.research.path, sha256: inputs.research.sha256, rows: null });
   return out;
 }
 
-module.exports = { INPUTS, verifyRawManifest, loadInputs, fingerprint, sha256, overlayPath };
+module.exports = { INPUTS, RESEARCH_AUDIT, verifyRawManifest, loadInputs, fingerprint, sha256, overlayPath };

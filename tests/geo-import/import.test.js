@@ -232,3 +232,115 @@ describe('pre-flight', () => {
     expect(fs.readFileSync(`${root}/cleaned/villages_reconciled.csv`).equals(before)).toBe(true);
   });
 });
+
+describe('preview content (plan §4)', () => {
+  test('samples are reproducible, at most 20 per table, and no table outside the 23 M2 tables is planned', async () => {
+    const { samples, outsideTables, SAMPLE_SIZE } = require('../../src/geo-import/preview');
+    const { INSERT_ORDER } = require('../../src/geo-import/schema');
+    const root = fixture();
+    const a = prepare({ root });
+    const b = prepare({ root });
+    expect(JSON.stringify(samples(a.plan))).toBe(JSON.stringify(samples(b.plan)));
+    for (const t of INSERT_ORDER) expect(samples(a.plan)[t].length).toBe(Math.min(SAMPLE_SIZE, (a.plan.tables[t] || []).length));
+    expect(outsideTables(a.plan)).toEqual([]);
+    a.plan.tables.users = [{ key: 'x' }];
+    expect(outsideTables(a.plan)).toEqual(['users']);
+  });
+
+  test('the written preview has the unchanged-areas and sample sections', async () => {
+    const dir = tmpDir('preview');
+    dirs.push(dir);
+    const res = await dryRunOffline({ root: fixture(), reportDir: dir });
+    const md = fs.readFileSync(res.written.md, 'utf8');
+    expect(md).toMatch(/## 12\. Unchanged areas/);
+    expect(md).toMatch(/No row is planned for `users`/);
+    expect(md).toMatch(/## 13\. Samples/);
+    const json = JSON.parse(fs.readFileSync(res.written.json, 'utf8'));
+    expect(json.outsideTables).toEqual([]);
+    expect(Object.keys(json.samples)).toHaveLength(23);
+  });
+});
+
+describe('ward-numbering flags (decision F1)', () => {
+  const WARD_TYPES = ['WARD_NUMBERING', 'WARD_NUMBERS_MISSING', 'WARD_RESEARCH_DISCREPANCY'];
+  const wardItems = (res) => rowsOf(res, 'geo_review_items').filter((r) => WARD_TYPES.includes(r.values.item_type));
+  const itemFor = (res, code) => wardItems(res).filter((r) => r.refs.entity_id.key === code);
+
+  test('one OPEN item per ULB named by either list, typed by which list names it', () => {
+    const res = prepare({ root: fixture() });
+    expect(res.report.errors).toEqual([]);
+    expect(wardItems(res).map((r) => [r.refs.entity_id.key, r.values.item_type]).sort()).toEqual([
+      ['251664', 'WARD_NUMBERING'], // both lists
+      ['960002', 'WARD_NUMBERS_MISSING'], // research list only (a gap)
+      ['960003', 'WARD_RESEARCH_DISCREPANCY'], // ward issue file only
+    ]);
+    expect(res.plan.stats.wardFlags).toEqual({ ulbs: 3, researchList: 2, issueFileUlbs: 2, both: 1, researchOnly: 1, fileOnly: 1 });
+  });
+
+  test('every item carries ULB identity, issue type, source reference, explanation and OPEN status', () => {
+    const res = prepare({ root: fixture() });
+    for (const r of wardItems(res)) {
+      const v = r.values;
+      expect(r.refs.entity_id.table).toBe('urban_local_bodies');
+      expect(v.entity_type).toBe('urban_local_bodies');
+      expect(v.severity).toBe('OPEN');
+      expect(v.review_status).toBe('OPEN');
+      expect(v.resolved_by_user_id).toBeNull();
+      expect(v.source_file).toMatch(/^reports\/(review\/wards_issues\.csv|m2_final_audit\.json)$/);
+      expect(v.recommended_resolution).toMatch(/no ward number is added, changed or renumbered/);
+      const sr = v.source_row;
+      expect(sr.ulb_lgd_code).toBe(r.refs.entity_id.key);
+      expect(sr.ulb_name_en).toEqual(expect.any(String));
+      expect(sr.issue_type).toBe(v.item_type);
+      expect(sr.issues.length).toBeGreaterThan(0);
+      expect(sr.explanation.length).toBeGreaterThan(40);
+      expect(sr.source_reference.lgd_ward_file).toBe('cleaned/lgd_ulb_wards.csv');
+      expect(sr.source_reference.ward_issue_file || sr.source_reference.research_list).toBeTruthy();
+    }
+    const missing = itemFor(res, '960002')[0].values.source_row;
+    expect(missing.issues).toEqual([{ issue: 'missing ward numbers', numbers: ['2'], source: 'reports/m2_final_audit.json tasks.8_wards.ulbs_to_check' }]);
+    expect(missing.source_reference).toMatchObject({ ward_issue_file: null, research_list: { path: 'tasks.8_wards.ulbs_to_check.Gappur', missing: ['2'] } });
+    const both = itemFor(res, '251664')[0].values.source_row;
+    expect(both.issues.map((i) => i.issue)).toEqual(['duplicate ward number in ULB', 'repeated ward numbers']); // each source's own classification
+  });
+
+  test('the research/importer discrepancy is reported and left OPEN, never resolved', () => {
+    const res = prepare({ root: fixture() });
+    const item = itemFor(res, '960003')[0];
+    expect(item.values.source_row.source_reference.research_list).toBeNull();
+    expect(item.values.source_row.explanation).toMatch(/importer does not decide which is right/);
+    expect(res.report.warnings.filter((w) => w.code === 'RESEARCH_DISCREPANCY')).toHaveLength(1);
+  });
+
+  test('no ward is added, changed or renumbered: ward rows are identical with or without the research list', () => {
+    const withList = prepare({ root: fixture() });
+    const without = prepare({ root: fixture((d) => { d.research_ulbs_to_check = {}; }) });
+    const wards = (res) => rowsOf(res, 'ulb_wards').map((r) => [r.key, r.values]);
+    expect(wards(withList)).toEqual(wards(without));
+    expect(rowsOf(withList, 'ulb_wards').filter((r) => r.refs.urban_local_body_id.key === '960002').map((r) => r.values.ward_number)).toEqual(['1', '3']);
+    expect(rowsOf(withList, 'ulb_wards')).toHaveLength(6);
+  });
+
+  test('a research claim the LGD ward file does not bear out is an ERROR', () => {
+    const present = prepare({ root: fixture((d) => { d.research_ulbs_to_check.Gappur.missing = '3'; }) });
+    expect(errorsMatching(present, /research says ward number 3 is missing in Gappur \(960002\), but the LGD ward file has it/)).toHaveLength(1);
+    const single = prepare({ root: fixture((d) => { d.research_ulbs_to_check.Gappur.dups = '1'; }) });
+    expect(errorsMatching(single, /research says ward number 1 is repeated in Gappur \(960002\), but the LGD ward file has it 1 time/)).toHaveLength(1);
+  });
+
+  test('a research ULB name that is not exactly one LGD ULB name is an ERROR (no fuzzy matching)', () => {
+    const res = prepare({ root: fixture((d) => { d.research_ulbs_to_check = { Gapur: { dups: '', missing: '2' } }; }) });
+    expect(errorsMatching(res, /research ward ULB "Gapur" matches 0 LGD ULB names exactly/)).toHaveLength(1);
+    expect(itemFor(res, '960002')).toEqual([]);
+  });
+
+  test('a missing research list is an ERROR', () => {
+    const res = prepare({ root: fixture((d) => { d.research_ulbs_to_check = null; }) });
+    expect(errorsMatching(res, /has no tasks\.8_wards\.ulbs_to_check/)).toHaveLength(1);
+  });
+
+  test('the research audit is hashed with the other inputs, so a changed list blocks the commit', () => {
+    const res = prepare({ root: fixture() });
+    expect(res.files.find((f) => f.id === 'research_audit')).toMatchObject({ file: 'reports/m2_final_audit.json', sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+  });
+});

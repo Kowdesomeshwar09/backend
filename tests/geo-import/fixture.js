@@ -91,17 +91,32 @@ function baseData() {
   d.ulbs = [
     { lb_type_code: '4', lb_type_name: 'Municipal Corporation', ulb_lgd_code: '251664', ulb_version: '10', ulb_name_en: 'Hyderabad', ulb_name_te: `${TE} హ`, census_2001_code: '802918', census_2011_code: '4' },
     { lb_type_code: '5', lb_type_name: 'Municipality', ulb_lgd_code: '960001', ulb_version: '1', ulb_name_en: 'Testpet', ulb_name_te: `${TE} ట`, census_2001_code: '', census_2011_code: '5' },
+    { lb_type_code: '5', lb_type_name: 'Municipality', ulb_lgd_code: '960002', ulb_version: '1', ulb_name_en: 'Gappur', ulb_name_te: `${TE} గ`, census_2001_code: '', census_2011_code: '5' },
+    { lb_type_code: '5', lb_type_name: 'Municipality', ulb_lgd_code: '960003', ulb_version: '1', ulb_name_en: 'Namepur', ulb_name_te: `${TE} న`, census_2001_code: '', census_2011_code: '5' },
   ];
   d.ulbs_reconciled = [
     { ulb_lgd_code: '251664', tgrac_name: 'Hyderabad', match_status: 'matched: identical name', ward_count_in_lgd: '2' },
     { ulb_lgd_code: '960001', tgrac_name: 'Test Pet Town', match_status: 'matched: reviewed spelling table', ward_count_in_lgd: '0' },
+    { ulb_lgd_code: '960002', tgrac_name: 'Gappur', match_status: 'matched: identical name', ward_count_in_lgd: '2' },
+    { ulb_lgd_code: '960003', tgrac_name: 'Namepur', match_status: 'matched: identical name', ward_count_in_lgd: '2' },
   ];
   d.ulbs_review = [{ tgrac_name: 'Onlytgrac', candidate_lgd_code: '', recommended_resolution: 'Check with MAUD' }];
   d.wards = [
     { ulb_lgd_code: '251664', ward_lgd_code: '880001', ward_number: '1', ward_name: 'Ward No.1' },
     { ulb_lgd_code: '251664', ward_lgd_code: '880002', ward_number: '1  ', ward_name: 'Ward No.2' },
+    // Gappur: ward number 2 is absent (a gap; nothing in the ward issue file)
+    { ulb_lgd_code: '960002', ward_lgd_code: '880011', ward_number: '1', ward_name: 'Ward No.1' },
+    { ulb_lgd_code: '960002', ward_lgd_code: '880013', ward_number: '3', ward_name: 'Ward No.3' },
+    // Namepur: the number in the name differs from the ward number (ward issue file only)
+    { ulb_lgd_code: '960003', ward_lgd_code: '880021', ward_number: '1', ward_name: 'Ward No.1' },
+    { ulb_lgd_code: '960003', ward_lgd_code: '880022', ward_number: '2', ward_name: 'Ward No.7' },
   ];
-  d.wards_issues = [{ ulb_lgd_code: '251664', ward_lgd_code: '880002', issue: 'duplicate ward number in ULB' }];
+  d.wards_issues = [
+    { ulb_lgd_code: '251664', ward_lgd_code: '880002', issue: 'duplicate ward number in ULB' },
+    { ulb_lgd_code: '960003', ward_lgd_code: '880022', issue: 'number in ward name differs from ward number' },
+  ];
+  // Research list of ward-numbering ULBs (reports/m2_final_audit.json, tasks.8_wards.ulbs_to_check)
+  d.research_ulbs_to_check = { Hyderabad: { dups: '1', missing: '' }, Gappur: { dups: '', missing: '2' } };
   d.pcs = [{ pc_no: '1', pc_name: 'Testpur (ST)', reservation: 'ST', ac_nos: '1;2' }];
   d.acs = [
     { ac_no: '1', ac_name: 'Alpha', reservation: 'GEN', name_as_ceo_aclist_2020: 'Alpha', pc_no: '1', ceo_district_no: '1' },
@@ -161,6 +176,8 @@ function build(dir, mutate = null) {
     entries.push({ path: rel, bytes: body.length, sha256: crypto.createHash('sha256').update(body).digest('hex') });
   }
   fs.mkdirSync(path.join(dir, 'reports'), { recursive: true });
+  const audit = data.research_ulbs_to_check === null ? { tasks: {} } : { tasks: { '8_wards': { ulbs_to_check: data.research_ulbs_to_check } } };
+  fs.writeFileSync(path.join(dir, 'reports', 'm2_final_audit.json'), JSON.stringify(audit), 'utf8');
   fs.writeFileSync(path.join(dir, 'reports', 'raw_manifest.json'), JSON.stringify({ built_utc: 'test', raw_files: entries }), 'utf8');
   return dir;
 }

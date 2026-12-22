@@ -44,6 +44,24 @@ maybe('real data (read-only)', () => {
     expect(res.report.ok).toBe(false);
   });
 
+  test('F1: the 8 ward-numbering ULBs are flagged OPEN, by the list that names them', () => {
+    const res = prepare({ root: ROOT, overlay: U8, expected: EXPECTED });
+    const items = (res.plan.tables.geo_review_items || []).filter((r) => /^WARD_(NUMBERING|NUMBERS_MISSING|RESEARCH_DISCREPANCY)$/.test(r.values.item_type));
+    const got = Object.fromEntries(items.map((r) => [r.values.source_row.ulb_name_en, r.values.item_type]));
+    expect(got).toEqual({
+      Nereducharla: 'WARD_NUMBERING', Thirumalagiri: 'WARD_NUMBERING', Medak: 'WARD_NUMBERING', Mahabubabad: 'WARD_NUMBERING', Warangal: 'WARD_NUMBERING',
+      Bhainsa: 'WARD_NUMBERS_MISSING', Palwancha: 'WARD_NUMBERS_MISSING',
+      Bhupalpalle: 'WARD_RESEARCH_DISCREPANCY',
+    });
+    expect(items.every((r) => r.values.severity === 'OPEN' && r.values.review_status === 'OPEN')).toBe(true);
+    const byName = Object.fromEntries(items.map((r) => [r.values.source_row.ulb_name_en, r.values.source_row]));
+    expect(byName.Bhainsa.issues).toEqual([{ issue: 'missing ward numbers', numbers: ['13', '14', '15'], source: 'reports/m2_final_audit.json tasks.8_wards.ulbs_to_check' }]);
+    expect(byName.Palwancha.issues).toEqual([{ issue: 'missing ward numbers', numbers: ['33'], source: 'reports/m2_final_audit.json tasks.8_wards.ulbs_to_check' }]);
+    expect(byName.Bhupalpalle.source_reference.research_list).toBeNull();
+    expect(byName.Bhupalpalle.source_reference.ward_issue_file.lines).toHaveLength(6);
+    expect(res.report.warnings.filter((w) => w.code === 'RESEARCH_DISCREPANCY')).toHaveLength(1);
+  });
+
   test('with the U8 overlay: 0 errors and every §12 expectation met', () => {
     const res = prepare({ root: ROOT, overlay: U8, expected: EXPECTED });
     expect(res.report.errors).toEqual([]);

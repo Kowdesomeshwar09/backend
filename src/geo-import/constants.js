@@ -88,12 +88,14 @@ const EXPECTED = {
     ULB_TGRAC_ONLY: 5,
     ULB_WITHOUT_WARDS: 25,
     GHMC_ALIAS_UNVERIFIED: 1,
+    // Decision F1 (22-12-2026): every ULB named by the research list (7) or the ward issue file (6): 8 ULBs.
+    WARD_NUMBERING: 5, // in both lists: Nereducharla, Thirumalagiri, Medak, Mahabubabad, Warangal
+    WARD_NUMBERS_MISSING: 2, // research list only: Bhainsa, Palwancha
+    WARD_RESEARCH_DISCREPANCY: 1, // ward issue file only: Bhupalpalle
   },
-  /** Item types whose count follows from a file rather than a fixed number: one WARD_NUMBERING item per ULB in wards_issues.csv. */
-  reviewItemsDerived: { WARD_NUMBERING: 'one OPEN item per ULB listed in reports/review/wards_issues.csv' },
   wardIssueRows: 91,
-  /** Statements in the approved proposal that the files do not bear out: reported as WARNINGS, never silently changed. */
-  proposalStatements: { 'WARD_NUMBERING ULBs': 7 },
+  /** Decision F1: the two lists and their union. */
+  wardFlags: { ulbs: 8, researchList: 7, issueFileUlbs: 6 },
   reviewSeverity: {
     'VILLAGE_WITHOUT_GP.INFO': 786,
     'VILLAGE_WITHOUT_GP.OPEN': 347,
