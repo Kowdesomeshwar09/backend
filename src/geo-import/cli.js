@@ -12,6 +12,11 @@
  *     node src/geo-import/cli.js import --source <dir> [--overlay <dir>] --commit <batch-public-id> --database <name> --backup <dump.sql>
  *     node src/geo-import/cli.js verify --batch <batch-public-id> --source <dir> [--overlay <dir>] --database <name>
  *     node src/geo-import/cli.js rollback <batch-public-id> --database <name>
+ *     node src/geo-import/cli.js cleanup-staging <batch-public-id> --database brs_geo_rehearsal [--drop-empty]
+ *
+ *   --create-staging and cleanup-staging are allowed only for brs_geo_rehearsal (F3).
+ *   cleanup-staging needs GEO_IMPORT_CLEANUP_BATCH=<id>; it deletes that batch's
+ *   rows from the stg_geo_* tables only.
  *
  *   Database modes also need GEO_IMPORT_CONFIRM_DB=<name>; commit needs
  *   GEO_IMPORT_COMMIT_BATCH=<id>; rollback needs GEO_IMPORT_ROLLBACK_BATCH=<id>
@@ -30,7 +35,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (!a.startsWith('--')) { args._.push(a); continue; }
     const name = a.slice(2);
-    if (['dry-run', 'offline', 'create-staging', 'help'].includes(name)) args[name] = true;
+    if (['dry-run', 'offline', 'create-staging', 'drop-empty', 'help'].includes(name)) args[name] = true;
     else {
       const v = argv[i + 1];
       if (v === undefined || v.startsWith('--')) throw new UsageError(`--${name} needs a value`);
@@ -50,11 +55,16 @@ async function connect(database, env) {
     host: env.DB_HOST, port: Number(env.DB_PORT || 3306), user: env.DB_USER, password: env.DB_PASSWORD, database,
     timezone: 'Z', dateStrings: true, supportBigNumbers: true, bigNumberStrings: true, multipleStatements: false, charset: 'utf8mb4',
   });
-  const [[row]] = await conn.query('SELECT DATABASE() AS db');
-  if (row.db !== database) { await conn.end(); throw new GuardError(`connected to ${row.db}, expected ${database}`); }
   // eslint-disable-next-line global-require
-  const { MysqlStore } = require('./store-mysql');
-  return new MysqlStore(conn, { database });
+  const { openStore } = require('./store-mysql');
+  try { return await openStore(conn, database); } catch (err) { conn.destroy(); throw err; }
+}
+
+/** Runs fn with the store, then closes it. A failing close never replaces the error fn threw. */
+async function withStore(store, fn, log) {
+  try { return await fn(store); } finally {
+    try { await store.close(); } catch (err) { log(`warning: closing the connection failed: ${err.message}`); }
+  }
 }
 
 async function main(argv, { env = process.env, log = console.log, connectFn = connect } = {}) {
@@ -81,45 +91,57 @@ async function main(argv, { env = process.env, log = console.log, connectFn = co
   // Everything below needs a database and is not run at G4.
   if (command === 'import' && args['dry-run']) {
     if (!source) throw new UsageError('--source is required');
-    checkTarget({ command: 'dry-run', database: args.database, env });
-    const store = await connectFn(args.database, env);
-    try {
+    checkTarget({ command: 'dry-run', database: args.database, env, createStaging: Boolean(args['create-staging']) });
+    return withStore(await connectFn(args.database, env), async (store) => {
       const res = await pipeline.dryRunDatabase({ store, root: source, overlay, expected: EXPECTED, reportDir, createStaging: Boolean(args['create-staging']), runBy: env.GEO_IMPORT_RUN_BY || 'geo-import cli' });
-      log(`batch ${res.batchPublicId}: ${res.report.ok ? 'VALID' : 'NOT VALID'}; preview ${res.written.md}`);
+      log(`batch ${res.batchPublicId} (id ${res.batchId}): ${res.report.ok ? 'VALID' : 'NOT VALID'}; ${res.report.errors.length} error(s), ${res.report.warnings.length} warning(s)`);
+      if (res.stagedReadBack) log(`staged (read back): ${JSON.stringify(res.stagedReadBack)}`);
+      log(`master tables unchanged: ${JSON.stringify(res.masterAfter)}`);
+      log(`preview: ${res.written.md}`);
       return res.report.ok ? 0 : 1;
-    } finally { await store.close(); }
+    }, log);
   }
   if (command === 'import' && args.commit) {
     if (!source) throw new UsageError('--source is required');
     checkTarget({ command: 'commit', database: args.database, batch: args.commit, env });
-    const store = await connectFn(args.database, env);
-    try {
+    return withStore(await connectFn(args.database, env), async (store) => {
       const res = await pipeline.commitDatabase({ store, root: source, overlay, expected: EXPECTED, reportDir, batchPublicId: args.commit, backupFile: args.backup ? path.resolve(args.backup) : null });
       log(`committed batch ${args.commit}; verification ${res.verification.ok ? 'OK' : 'FAILED'}; result ${res.file}`);
       return res.verification.ok ? 0 : 1;
-    } finally { await store.close(); }
+    }, log);
   }
   if (command === 'verify') {
     if (!source) throw new UsageError('--source is required');
     checkTarget({ command: 'verify', database: args.database, env });
-    const store = await connectFn(args.database, env);
-    try {
+    return withStore(await connectFn(args.database, env), async (store) => {
       const res = await pipeline.verifyDatabase({ store, root: source, overlay, expected: EXPECTED, reportDir, batchPublicId: args.batch });
       log(`verification ${res.verification.ok ? 'OK' : 'FAILED'}; result ${res.file}`);
       return res.verification.ok ? 0 : 1;
-    } finally { await store.close(); }
+    }, log);
   }
   if (command === 'rollback') {
     const batch = args._[1];
     checkTarget({ command: 'rollback', database: args.database, batch, env });
-    const store = await connectFn(args.database, env);
-    try {
+    return withStore(await connectFn(args.database, env), async (store) => {
       // eslint-disable-next-line global-require
       const { rollbackBatch } = require('./commit');
       const res = await rollbackBatch({ store, batchPublicId: batch });
       log(`rolled back batch ${batch}: ${JSON.stringify(res.deleted)}`);
       return 0;
-    } finally { await store.close(); }
+    }, log);
+  }
+  if (command === 'cleanup-staging') {
+    const batch = args._[1];
+    checkTarget({ command: 'cleanup-staging', database: args.database, batch, env });
+    return withStore(await connectFn(args.database, env), async (store) => {
+      const row = await store.findOne('geo_import_batches', { public_id: batch });
+      if (!row) throw new GuardError(`batch ${batch} not found in ${args.database}`);
+      // eslint-disable-next-line global-require
+      const { cleanupStaging } = require('./staging');
+      const res = await cleanupStaging(store, Number(row.id), { dropEmpty: Boolean(args['drop-empty']) });
+      log(`staging cleaned for batch ${batch}: deleted ${JSON.stringify(res.deleted)}; dropped ${res.dropped.length ? res.dropped.join(', ') : 'none'}`);
+      return 0;
+    }, log);
   }
   throw new UsageError(`unknown command ${JSON.stringify(argv.join(' '))}`);
 }
@@ -130,6 +152,7 @@ if (require.main === module) {
   require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env'), quiet: true });
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }).catch((err) => {
     console.error(`${err.code || err.name}: ${err.message}`);
+    for (const e of err.cleanupErrors || []) console.error(`  then, while cleaning up: ${e}`);
     process.exitCode = err instanceof UsageError ? 2 : 1;
   });
 }

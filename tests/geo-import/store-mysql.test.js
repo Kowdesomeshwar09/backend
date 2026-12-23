@@ -9,11 +9,12 @@
 const fs = require('fs');
 const path = require('path');
 const { build, tmpDir } = require('./fixture');
-const { MysqlStore, ident, where } = require('../../src/geo-import/store-mysql');
-const { stagingDdl, STAGED_TABLES, stagePlan } = require('../../src/geo-import/staging');
+const { MysqlStore, openStore, SESSION_TIME_ZONE, ident, where } = require('../../src/geo-import/store-mysql');
+const { stagingDdl, STAGED_TABLES, STAGING_TABLE_NAMES, stagePlan, createStagingTables, cleanupStaging, assertStagingTable } = require('../../src/geo-import/staging');
+const { INSERT_ORDER } = require('../../src/geo-import/schema');
 const { checkTarget, GuardError } = require('../../src/geo-import/guard');
 const { main } = require('../../src/geo-import/cli');
-const { prepare, batchRow } = require('../../src/geo-import/pipeline');
+const { prepare, batchRow, dryRunDatabase, DryRunStopped } = require('../../src/geo-import/pipeline');
 const { commitBatch, rollbackBatch } = require('../../src/geo-import/commit');
 
 /** Fake mysql2 connection: records SQL; answers the few SELECTs the code needs. */
@@ -68,7 +69,7 @@ describe('MysqlStore SQL', () => {
 
   test('a commit that fails in MySQL issues ROLLBACK and then marks the batch FAILED', async () => {
     const s = prepare({ root: fixture() });
-    const batch = { id: 7, ...batchRow('11111111-2222-4333-8444-555555555555', s.files, s.report, 'test') };
+    const batch = { id: 7, ...batchRow('11111111-2222-4333-8444-555555555555', s.files, s.report, 'test'), finished_at: '2026-12-22 11:38:08' };
     // Behaves like MySQL for the read-back of inserted keys, then fails on the districts INSERT.
     const inserted = {};
     const conn = fakeConn((sql, params) => {
@@ -131,7 +132,7 @@ describe('staging DDL (written, not executed at G4)', () => {
   test('staging writes every planned row with its hash and errors, parameterized', async () => {
     const s = prepare({ root: fixture() });
     const conn = fakeConn(() => [{ affectedRows: 1 }]);
-    const counts = await stagePlan(new MysqlStore(conn, { database: 'x' }), 5, s.plan);
+    const counts = await stagePlan(new MysqlStore(conn, { database: 'brs_geo_rehearsal' }), 5, s.plan);
     expect(counts.revenue_villages).toBe(5);
     const v = conn.log.find((l) => l.sql.startsWith('INSERT INTO `stg_geo_revenue_villages`'));
     expect(v.sql).toMatch(/\(`batch_id`, `row_no`, `source_file`, `row_key`, `payload`, `row_sha256`, `errors`\)/);
@@ -149,12 +150,15 @@ describe('target guard', () => {
     ['no --database', { database: undefined }, /--database is required/],
     ['a database outside the allow-list', { database: 'brs_test' }, /not an allowed target/],
     ['no environment confirmation', { env: { DB_HOST: 'localhost' } }, /GEO_IMPORT_CONFIRM_DB/],
-    ['a confirmation for another database', { database: 'brs', env }, /GEO_IMPORT_CONFIRM_DB=brs/],
+    ['a confirmation for another database', { env: { ...env, GEO_IMPORT_CONFIRM_DB: 'brs' } }, /GEO_IMPORT_CONFIRM_DB=brs_geo_rehearsal/],
     ['a remote host', { env: { ...env, DB_HOST: '10.0.0.5' } }, /not local/],
     ['an injection attempt in the name', { database: 'brs;drop' }, /unsafe database name/],
     ['a commit without its own confirmation', { command: 'commit', batch: '11111111-2222-4333-8444-555555555555' }, /GEO_IMPORT_COMMIT_BATCH/],
     ['a rollback without its own confirmation', { command: 'rollback', batch: '11111111-2222-4333-8444-555555555555' }, /GEO_IMPORT_ROLLBACK_BATCH/],
     ['a commit with a malformed batch id', { command: 'commit', batch: 'abc' }, /UUID/],
+    ['staging in brs (F3)', { database: 'brs', createStaging: true, env: { DB_HOST: 'localhost', GEO_IMPORT_CONFIRM_DB: 'brs' } }, /brs is locked until gate G7/],
+    ['a staging cleanup in brs (F3)', { command: 'cleanup-staging', database: 'brs', batch: '11111111-2222-4333-8444-555555555555', env: { DB_HOST: 'localhost', GEO_IMPORT_CONFIRM_DB: 'brs', GEO_IMPORT_CLEANUP_BATCH: '11111111-2222-4333-8444-555555555555' } }, /brs is locked until gate G7/],
+    ['a staging cleanup without its own confirmation', { command: 'cleanup-staging', batch: '11111111-2222-4333-8444-555555555555' }, /GEO_IMPORT_CLEANUP_BATCH/],
   ])('refuses %s', (_n, change, re) => {
     const args = { command: 'dry-run', database: 'brs_geo_rehearsal', env, ...change };
     expect(() => checkTarget(args)).toThrow(GuardError);
@@ -180,6 +184,8 @@ describe('CLI', () => {
     [['import', '--source', 'x', '--commit', '11111111-2222-4333-8444-555555555555', '--database', 'brs'], { GEO_IMPORT_CONFIRM_DB: 'brs', DB_HOST: 'localhost' }],
     [['rollback', '11111111-2222-4333-8444-555555555555', '--database', 'brs'], { GEO_IMPORT_CONFIRM_DB: 'brs', DB_HOST: 'localhost' }],
     [['verify', '--source', 'x', '--batch', 'y', '--database', 'brs'], { GEO_IMPORT_CONFIRM_DB: 'brs', DB_HOST: '192.168.1.2' }],
+    [['import', '--source', 'x', '--dry-run', '--create-staging', '--database', 'brs'], { GEO_IMPORT_CONFIRM_DB: 'brs', DB_HOST: 'localhost' }],
+    [['cleanup-staging', '11111111-2222-4333-8444-555555555555', '--database', 'brs'], { GEO_IMPORT_CONFIRM_DB: 'brs', DB_HOST: 'localhost', GEO_IMPORT_CLEANUP_BATCH: '11111111-2222-4333-8444-555555555555' }],
   ])('database command %j is refused before any connection', async (argv, env) => {
     const connectFn = jest.fn();
     await expect(main(argv, { env, log: () => {}, connectFn })).rejects.toThrow(GuardError);
@@ -191,4 +197,171 @@ describe('CLI', () => {
     await expect(main(['import', '--source', 'x', '--dry-run'], { env: { DB_NAME: 'brs', DB_HOST: 'localhost', GEO_IMPORT_CONFIRM_DB: 'brs' }, log: () => {}, connectFn })).rejects.toThrow(/--database is required/);
     expect(connectFn).not.toHaveBeenCalled();
   });
+});
+
+/**
+ * A fake rehearsal database for the G5 dry-run: remembers how many rows were
+ * inserted into each table, answers COUNT(*) from that, and can be told to
+ * lose staged rows or to report a master table that changes.
+ */
+function rehearsalConn({ loseStaged = null, masterDrift = null } = {}) {
+  const rows = {};
+  let countsAsked = 0;
+  return fakeConn((sql, params) => {
+    let m = /^INSERT INTO `([a-z0-9_]+)` \(([^)]*)\) VALUES/.exec(sql);
+    if (m) {
+      const n = params.length / m[2].split(',').length;
+      rows[m[1]] = (rows[m[1]] || 0) + n;
+      return [{ insertId: 7, affectedRows: n }];
+    }
+    m = /^SELECT COUNT\(\*\) AS n FROM `([a-z0-9_]+)`/.exec(sql);
+    if (m) {
+      countsAsked += 1;
+      let n = rows[m[1]] || 0;
+      if (m[1] === loseStaged) n -= 1;
+      if (m[1] === masterDrift && countsAsked > 22) n += 1;
+      return [[{ n }]];
+    }
+    return [{ affectedRows: 0 }];
+  });
+}
+const writes = (conn) => conn.log.filter((l) => /^(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|REPLACE)\b/.test(l.sql));
+const MASTER = INSERT_ORDER.filter((t) => t !== 'geo_import_batches');
+
+describe('G5 database dry-run with staging (F2, F3), against a fake rehearsal database', () => {
+  test('writes ONE DRY_RUN batch row and the staging tables only; staged counts are read back and equal the plan', async () => {
+    const root = fixture();
+    const conn = rehearsalConn();
+    const res = await dryRunDatabase({ store: new MysqlStore(conn, { database: 'brs_geo_rehearsal' }), root, expected: null, reportDir: path.join(root, 'out'), createStaging: true, runBy: 'test' });
+    const w = writes(conn);
+    const batchInserts = w.filter((l) => l.sql.startsWith('INSERT INTO `geo_import_batches`'));
+    expect(batchInserts).toHaveLength(1);
+    expect(batchInserts[0].params).toContain('DRY_RUN');
+    expect(w.filter((l) => l.sql.startsWith('UPDATE'))).toEqual([expect.objectContaining({ sql: 'UPDATE `geo_import_batches` SET `finished_at` = ? WHERE `id` = ?' })]);
+    for (const l of w) {
+      const t = /^(?:INSERT INTO|UPDATE|DELETE FROM|DROP TABLE) `([a-z0-9_]+)`/.exec(l.sql)[1];
+      expect(t === 'geo_import_batches' || STAGING_TABLE_NAMES.includes(t)).toBe(true);
+    }
+    expect(w.some((l) => MASTER.some((t) => l.sql.includes(`\`${t}\``) && !l.sql.includes(`stg_geo_${t}`)))).toBe(false);
+    for (const t of STAGED_TABLES) expect(res.stagedReadBack[t]).toBe((res.plan.tables[t] || []).length);
+    expect(res.masterAfter).toEqual(res.masterBefore);
+    expect(conn.log.filter((l) => l.sql.startsWith('CREATE TABLE IF NOT EXISTS `stg_geo_'))).toHaveLength(21);
+  });
+
+  test('a validation error stops the run before any SQL at all', async () => {
+    const root = build(tmpDir('mysql'), (d) => { d.research_ulbs_to_check = null; });
+    dirs.push(root);
+    const conn = rehearsalConn();
+    await expect(dryRunDatabase({ store: new MysqlStore(conn, { database: 'brs_geo_rehearsal' }), root, expected: null, reportDir: path.join(root, 'out'), createStaging: true, runBy: 'test' })).rejects.toThrow(/validation found 1 error\(s\); nothing was written to brs_geo_rehearsal/);
+    expect(conn.log).toEqual([]);
+  });
+
+  test('a staged count that differs from the plan stops the run; finished_at is not set', async () => {
+    const root = fixture();
+    const conn = rehearsalConn({ loseStaged: 'stg_geo_ulb_wards' });
+    await expect(dryRunDatabase({ store: new MysqlStore(conn, { database: 'brs_geo_rehearsal' }), root, expected: null, reportDir: path.join(root, 'out'), createStaging: true, runBy: 'test' })).rejects.toThrow(DryRunStopped);
+    expect(writes(conn).some((l) => l.sql.startsWith('UPDATE'))).toBe(false);
+  });
+
+  test('a master table whose row count changes during the run stops it', async () => {
+    const root = fixture();
+    const conn = rehearsalConn({ masterDrift: 'districts' });
+    await expect(dryRunDatabase({ store: new MysqlStore(conn, { database: 'brs_geo_rehearsal' }), root, expected: null, reportDir: path.join(root, 'out'), createStaging: true, runBy: 'test' })).rejects.toThrow(/master table row counts changed during the dry-run: districts/);
+  });
+
+  test('staging is refused in any database but brs_geo_rehearsal, before any SQL', async () => {
+    const s = prepare({ root: fixture() });
+    for (const db of ['brs', 'other']) {
+      const conn = fakeConn();
+      await expect(createStagingTables(new MysqlStore(conn, { database: db }))).rejects.toThrow(/allowed only in brs_geo_rehearsal/);
+      await expect(stagePlan(new MysqlStore(conn, { database: db }), 1, s.plan)).rejects.toThrow(/allowed only in brs_geo_rehearsal/);
+      await expect(cleanupStaging(new MysqlStore(conn, { database: db }), 1)).rejects.toThrow(/allowed only in brs_geo_rehearsal/);
+      expect(conn.log).toEqual([]);
+    }
+  });
+});
+
+describe('batch-specific staging cleanup (F3)', () => {
+  test('deletes only that batch\'s rows, only from the 21 stg_geo_* tables; drops nothing by default', async () => {
+    const conn = fakeConn((sql) => (sql.startsWith('DELETE') ? [{ affectedRows: 3 }] : [[{ n: 0 }]]));
+    const res = await cleanupStaging(new MysqlStore(conn, { database: 'brs_geo_rehearsal' }), 42);
+    expect(conn.log).toHaveLength(21);
+    for (const l of conn.log) {
+      expect(l.sql).toMatch(/^DELETE FROM `stg_geo_[a-z_]+` WHERE `batch_id` = \?$/);
+      expect(l.params).toEqual([42]);
+    }
+    expect(res.dropped).toEqual([]);
+    expect(Object.values(res.deleted).every((n) => n === 3)).toBe(true);
+  });
+
+  test('--drop-empty drops a staging table only when no batch has rows left in it', async () => {
+    const conn = fakeConn((sql) => (sql.startsWith('SELECT COUNT') ? [[{ n: sql.includes('stg_geo_ulb_wards') ? 5 : 0 }]] : [{ affectedRows: 0 }]));
+    const res = await cleanupStaging(new MysqlStore(conn, { database: 'brs_geo_rehearsal' }), 42, { dropEmpty: true });
+    expect(res.dropped).toHaveLength(20);
+    expect(res.dropped).not.toContain('stg_geo_ulb_wards');
+    expect(conn.log.filter((l) => l.sql.startsWith('DROP')).every((l) => /^DROP TABLE `stg_geo_[a-z_]+`$/.test(l.sql))).toBe(true);
+  });
+
+  test('a master table name is never accepted as a staging table', () => {
+    for (const t of INSERT_ORDER) expect(() => assertStagingTable(t)).toThrow(/is not a staging table/);
+    expect(() => assertStagingTable('stg_geo_users')).toThrow(/is not a staging table/);
+    expect(assertStagingTable('stg_geo_districts')).toBe('stg_geo_districts');
+  });
+
+  test('a bad batch id is refused before any SQL', async () => {
+    const conn = fakeConn();
+    await expect(cleanupStaging(new MysqlStore(conn, { database: 'brs_geo_rehearsal' }), 'x')).rejects.toThrow(/bad batch id/);
+    expect(conn.log).toEqual([]);
+  });
+});
+
+describe('R5: brs is locked until gate G7, even with every confirmation set', () => {
+  const ID = '11111111-2222-4333-8444-555555555555';
+  const env = { DB_HOST: 'localhost', GEO_IMPORT_CONFIRM_DB: 'brs', GEO_IMPORT_COMMIT_BATCH: ID, GEO_IMPORT_ROLLBACK_BATCH: ID, GEO_IMPORT_CLEANUP_BATCH: ID };
+  test.each([
+    ['dry-run', ['import', '--source', 'x', '--dry-run']],
+    ['commit', ['import', '--source', 'x', '--commit', ID, '--backup', 'b.sql']],
+    ['verify', ['verify', '--source', 'x', '--batch', ID]],
+    ['rollback', ['rollback', ID]],
+    ['cleanup-staging', ['cleanup-staging', ID]],
+  ])('%s is refused before any connection', async (command, argv) => {
+    const connectFn = jest.fn();
+    await expect(main([...argv, '--database', 'brs'], { env, log: () => {}, connectFn })).rejects.toThrow(`brs is locked until gate G7 is approved: ${command} refused`);
+    expect(connectFn).not.toHaveBeenCalled();
+  });
+});
+
+describe('R1: the importer session uses UTC, like the application', () => {
+  const session = ({ db = 'brs_geo_rehearsal', tz = '+00:00' } = {}) => fakeConn((sql) => [[sql.includes('DATABASE()') ? { db } : { tz }]]);
+
+  test('the time zone equals the Sequelize setting in src/config/database.js', () => {
+    // eslint-disable-next-line global-require
+    const app = require('../../src/config/database');
+    expect(SESSION_TIME_ZONE).toBe(app.production.timezone);
+    expect(SESSION_TIME_ZONE).toBe(app.development.timezone);
+  });
+
+  test('openStore checks the database, sets UTC, reads it back, and only then returns a store', async () => {
+    const conn = session();
+    const store = await openStore(conn, 'brs_geo_rehearsal');
+    expect(store).toBeInstanceOf(MysqlStore);
+    expect(conn.log.map((l) => l.sql)).toEqual(['SELECT DATABASE() AS db', 'SET time_zone = ?', 'SELECT @@session.time_zone AS tz']);
+    expect(conn.log[1].params).toEqual(['+00:00']);
+  });
+
+  test('refuses another database (before setting anything) or a time zone that did not hold', async () => {
+    const wrong = session({ db: 'brs' });
+    await expect(openStore(wrong, 'brs_geo_rehearsal')).rejects.toThrow(/connected to brs, expected brs_geo_rehearsal/);
+    expect(wrong.log).toHaveLength(1);
+    await expect(openStore(session({ tz: 'SYSTEM' }), 'brs_geo_rehearsal')).rejects.toThrow(/session time zone is SYSTEM/);
+  });
+});
+
+test('R4: a connection that also fails to close does not hide the original error', async () => {
+  const ID = '11111111-2222-4333-8444-555555555555';
+  const lines = [];
+  const store = { findOne: async () => { throw new Error('original problem'); }, close: async () => { throw new Error('already closed'); } };
+  const env = { DB_HOST: 'localhost', GEO_IMPORT_CONFIRM_DB: 'brs_geo_rehearsal', GEO_IMPORT_ROLLBACK_BATCH: ID };
+  await expect(main(['rollback', ID, '--database', 'brs_geo_rehearsal'], { env, log: (l) => lines.push(l), connectFn: async () => store })).rejects.toThrow('original problem');
+  expect(lines).toEqual(['warning: closing the connection failed: already closed']);
 });

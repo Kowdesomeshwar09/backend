@@ -6,13 +6,16 @@
  * dry-run simulation, tests) and MySQL (G5+, only with separate approval).
  *
  * commitBatch
- *   - refuses unless the batch exists, is DRY_RUN, validated with 0 errors,
- *     and the input files still have the hashes recorded at dry-run
+ *   - refuses unless the batch exists, is DRY_RUN, finished (finished_at set),
+ *     validated with 0 errors, and the input files still have the hashes
+ *     recorded at dry-run; a refusal writes nothing, not even to the batch row
  *   - refuses unless every geography table is empty (first load only;
  *     later loads need the diff of proposal §7.2, which is not built yet)
  *   - one transaction: inserts in §4.7 order, then the critical (T) checks
  *     against the rows just written; any failure rolls everything back and
- *     the batch is marked FAILED outside the transaction
+ *     the batch is marked FAILED outside the transaction. The error that
+ *     caused it is always the one thrown; errors while cleaning up are added
+ *     to it as err.cleanupErrors
  *
  * rollbackBatch (first load)
  *   - refuses if any row of the batch was changed by a later batch, if any of
@@ -117,11 +120,22 @@ function sameFiles(recorded, current) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** Commits a validated dry-run batch. Never called during G4 except against the in-memory store. */
-async function commitBatch({ store, plan, report, batchPublicId, files }) {
+/** Runs the clean-up steps after `err` in order, stopping at the first that fails. Never throws: failures are added to err.cleanupErrors. */
+async function cleanUpAfter(err, steps) {
+  for (const [name, step] of steps) {
+    try { await step(); } catch (e) {
+      err.cleanupErrors = [...(err.cleanupErrors || []), `${name} failed: ${e.message}`];
+      return;
+    }
+  }
+}
+
+/** Commits a validated dry-run batch. backupFile is recorded on the batch row together with the outcome. */
+async function commitBatch({ store, plan, report, batchPublicId, files, backupFile = null }) {
   const batch = await store.findOne('geo_import_batches', { public_id: batchPublicId });
   if (!batch) throw new CommitRefused(`batch ${batchPublicId} does not exist`);
   if (batch.mode !== 'DRY_RUN') throw new CommitRefused(`batch ${batchPublicId} is ${batch.mode}, not DRY_RUN`);
+  if (!batch.finished_at) throw new CommitRefused(`batch ${batchPublicId} did not finish its dry-run (finished_at is not set)`);
   const validation = typeof batch.validation_report === 'string' ? JSON.parse(batch.validation_report) : batch.validation_report;
   if (!validation || validation.ok !== true || validation.errors !== 0) throw new CommitRefused(`batch ${batchPublicId} did not validate cleanly at dry-run`);
   const recorded = typeof batch.files === 'string' ? JSON.parse(batch.files) : batch.files;
@@ -130,17 +144,20 @@ async function commitBatch({ store, plan, report, batchPublicId, files }) {
   for (const table of GEO_TABLES) {
     if (await store.count(table)) throw new CommitRefused(`${table} is not empty: only the first load is implemented`);
   }
+  const backup = backupFile ? { backup_file: backupFile } : {};
   await store.begin();
   try {
     const written = await applyPlan(store, plan, batch.id);
     const failures = await transactionChecks(store, plan, report.summary, batch.id);
     if (failures.length) throw Object.assign(new Error(`critical checks failed: ${failures.join('; ')}`), { failures });
-    await store.update('geo_import_batches', batch.id, { mode: 'COMMITTED', counts: written, finished_at: nowUtc() });
+    await store.update('geo_import_batches', batch.id, { mode: 'COMMITTED', counts: written, ...backup, finished_at: nowUtc() });
     await store.commit();
     return { batchId: batch.id, written };
   } catch (err) {
-    await store.rollback();
-    await store.update('geo_import_batches', batch.id, { mode: 'FAILED', finished_at: nowUtc() });
+    await cleanUpAfter(err, [
+      ['ROLLBACK', () => store.rollback()],
+      ['marking the batch FAILED', () => store.update('geo_import_batches', batch.id, { mode: 'FAILED', ...backup, finished_at: nowUtc() })],
+    ]);
     throw err;
   }
 }
@@ -173,7 +190,7 @@ async function rollbackBatch({ store, batchPublicId }) {
     await store.commit();
     return { deleted };
   } catch (err) {
-    await store.rollback();
+    await cleanUpAfter(err, [['ROLLBACK', () => store.rollback()]]);
     throw err;
   }
 }

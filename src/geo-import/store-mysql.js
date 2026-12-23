@@ -166,4 +166,22 @@ class MysqlStore {
   }
 }
 
-module.exports = { MysqlStore, ident, where };
+/**
+ * Prepares a new connection for the importer and returns its store.
+ *  - refuses when the server reports another database than the one asked for;
+ *  - sets the session time zone to UTC, as the application's Sequelize settings
+ *    do (config/database.js, timezone '+00:00'), so created_at / updated_at
+ *    (DEFAULT CURRENT_TIMESTAMP) agree with started_at / finished_at.
+ * Runs before any write; reads the setting back and refuses if it did not hold.
+ */
+const SESSION_TIME_ZONE = '+00:00';
+async function openStore(conn, database) {
+  const [[target]] = await conn.query('SELECT DATABASE() AS db');
+  if (target.db !== database) throw new Error(`connected to ${target.db}, expected ${database}`);
+  await conn.query('SET time_zone = ?', [SESSION_TIME_ZONE]);
+  const [[session]] = await conn.query('SELECT @@session.time_zone AS tz');
+  if (session.tz !== SESSION_TIME_ZONE) throw new Error(`session time zone is ${session.tz}, expected ${SESSION_TIME_ZONE}`);
+  return new MysqlStore(conn, { database });
+}
+
+module.exports = { MysqlStore, openStore, SESSION_TIME_ZONE, ident, where };

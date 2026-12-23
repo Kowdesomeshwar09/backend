@@ -20,7 +20,8 @@ async function setup(mutate) {
   dirs.push(dir);
   const prepared = prepare({ root: build(dir, mutate) });
   const store = new MemoryStore();
-  await store.insertOne('geo_import_batches', batchRow(BATCH, prepared.files, prepared.report, 'test'));
+  const row = batchRow(BATCH, prepared.files, prepared.report, 'test');
+  await store.insertOne('geo_import_batches', { ...row, finished_at: row.started_at }); // a dry-run that finished
   return { ...prepared, store };
 }
 
@@ -70,6 +71,7 @@ describe('commit', () => {
     ['the input files changed since the dry-run', async (s) => ({ files: s.files.map((f, i) => (i === 0 ? { ...f, sha256: '0'.repeat(64) } : f)) }), /input files differ/],
     ['validation now fails', async (s) => ({ report: { ...s.report, ok: false, errors: [{}] } }), /validation now reports 1 error/],
     ['the batch is not DRY_RUN', async (s) => { await s.store.update('geo_import_batches', 1, { mode: 'COMMITTED' }); return {}; }, /not DRY_RUN/],
+    ['the dry-run never finished (R2)', async (s) => { await s.store.update('geo_import_batches', 1, { finished_at: null }); return {}; }, /did not finish its dry-run/],
     ['a geography table already has rows', async (s) => { await s.store.insertMany('geo_sources', [{ ...s.plan.tables.geo_sources[0].values, created_batch_id: 1 }]); return {}; }, /geo_sources is not empty/],
   ])('refuses when %s, and writes nothing', async (_name, change, re) => {
     const s = await setup();
@@ -173,5 +175,60 @@ describe('memory store enforces what MySQL enforces', () => {
     const { id, is_current: _c, ...copy } = m;
     await expect(s.store.insertMany('constituency_village_mappings', [copy])).rejects.toThrow(/duplicate/);
     await expect(s.store.insertMany('constituency_village_mappings', [{ ...copy, link_status: 'ENDED' }])).resolves.toBe(1);
+  });
+});
+
+describe('the batch row and the original error (R3, R4)', () => {
+  const commitArgs = (s) => ({ store: s.store, plan: s.plan, report: s.report, batchPublicId: BATCH, files: s.files, backupFile: 'D:/backups/x.sql' });
+  const batch = (s) => s.store.findOne('geo_import_batches', { public_id: BATCH });
+
+  test('R3: a refused commit leaves the whole batch row unchanged, backup path included', async () => {
+    const s = await setup();
+    await s.store.update('geo_import_batches', 1, { finished_at: null });
+    const before = { ...(await batch(s)) };
+    await expect(commitBatch(commitArgs(s))).rejects.toThrow(/did not finish/);
+    expect(await batch(s)).toEqual(before);
+    expect(before.backup_file).toBeNull();
+  });
+
+  test('R3: the backup path is recorded with the outcome, COMMITTED or FAILED', async () => {
+    const good = await setup();
+    await commitBatch(commitArgs(good));
+    expect(await batch(good)).toMatchObject({ mode: 'COMMITTED', backup_file: 'D:/backups/x.sql' });
+    const bad = await setup();
+    bad.store.failOn = { table: 'districts', afterRows: 0 };
+    await expect(commitBatch(commitArgs(bad))).rejects.toThrow(/injected failure/);
+    expect(await batch(bad)).toMatchObject({ mode: 'FAILED', backup_file: 'D:/backups/x.sql' });
+  });
+
+  test('R4: when marking the batch FAILED also fails, the original error is thrown and the second one is attached', async () => {
+    const s = await setup();
+    s.store.failOn = { table: 'districts', afterRows: 0 };
+    s.store.update = async () => { throw new Error('connection lost'); };
+    const err = await commitBatch(commitArgs(s)).catch((e) => e);
+    expect(err.message).toMatch(/injected failure/);
+    expect(err.cleanupErrors).toEqual(['marking the batch FAILED failed: connection lost']);
+    expect(await geoRowCount(s.store)).toBe(0);
+  });
+
+  test('R4: when ROLLBACK itself fails, the batch is not marked and the original error is thrown', async () => {
+    const s = await setup();
+    s.store.failOn = { table: 'districts', afterRows: 0 };
+    s.store.rollback = async () => { throw new Error('connection lost'); };
+    const update = jest.spyOn(s.store, 'update');
+    const err = await commitBatch(commitArgs(s)).catch((e) => e);
+    expect(err.message).toMatch(/injected failure/);
+    expect(err.cleanupErrors).toEqual(['ROLLBACK failed: connection lost']);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  test('R4: a failing batch rollback also keeps its original error', async () => {
+    const s = await setup();
+    await commitBatch(commitArgs(s));
+    s.store.deleteWhere = async () => { throw new Error('delete failed'); };
+    s.store.rollback = async () => { throw new Error('connection lost'); };
+    const err = await rollbackBatch({ store: s.store, batchPublicId: BATCH }).catch((e) => e);
+    expect(err.message).toBe('delete failed');
+    expect(err.cleanupErrors).toEqual(['ROLLBACK failed: connection lost']);
   });
 });
