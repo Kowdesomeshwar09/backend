@@ -8,7 +8,7 @@
  * importer never adjusts an expectation to fit the data.
  */
 
-const TOOL_VERSION = 'geo-import 1.0.0 (M2 G4)';
+const TOOL_VERSION = 'geo-import 1.1.0 (M2 G6, correction 1)';
 const SNAPSHOT_DATE = '2026-12-21'; // observation date of every first-load row (§7.1)
 
 /** V7: coordinate bounds enforced by the import, not by the schema. */
@@ -17,7 +17,7 @@ const COORDINATE_BOUNDS = { latMin: 15.5, latMax: 20.5, lonMin: 77.0, lonMax: 81
 /** Exact counts for the real 21-12-2026 snapshot. Tests pass their own. */
 const EXPECTED = {
   rows: {
-    geo_import_batches: 1,
+    geo_import_batches: 2, // the import and M2 correction 1
     states: 1,
     districts: 33,
     revenue_divisions: 76,
@@ -36,6 +36,8 @@ const EXPECTED = {
     constituency_district_mappings: 171,
     constituency_mandal_mappings: 689,
     constituency_village_mappings: 10605,
+    geo_name_aliases: 1925, // 1,921 from the source files + 4 of M2 correction 1
+    geo_review_items: 8409, // 8,405 from the source files + 4 of M2 correction 1
     geo_change_events: 0,
   },
   breakdown: {
@@ -54,11 +56,11 @@ const EXPECTED = {
     'zilla_parishads.district_link_status': 31,
     'gram_panchayats.hq_location_status': 7111,
   },
-  /** UNVERIFIED rows: 76 divisions and every mandal->division link (TGRAC only), GHMC and the 3 possible renames. */
+  /** UNVERIFIED rows: 76 divisions and every mandal->division link (TGRAC only), GHMC, the 3 possible renames and the 4 CEO spellings of M2 correction 1. */
   unverified: {
     revenue_divisions: 76,
     'mandals.revenue_division_link_status': 621,
-    geo_name_aliases: 4,
+    geo_name_aliases: 8,
   },
   conflict: { revenue_villages: 2 },
   acMandalAreaTags: 10959,
@@ -92,6 +94,11 @@ const EXPECTED = {
     WARD_NUMBERING: 5, // in both lists: Nereducharla, Thirumalagiri, Medak, Mahabubabad, Warangal
     WARD_NUMBERS_MISSING: 2, // research list only: Bhainsa, Palwancha
     WARD_RESEARCH_DISCREPANCY: 1, // ward issue file only: Bhupalpalle
+    PC_NAME_DISCREPANCY: 4, // M2 correction 1: PCs 5, 13, 14, 16
+  },
+  /** Rows that each approved correction adds, by the public_id of its batch. */
+  corrections: {
+    '56bb34c5-45b1-4806-9615-10c68be6535c': { geo_name_aliases: 4, geo_review_items: 4 },
   },
   wardIssueRows: 91,
   /** Decision F1: the two lists and their union. */

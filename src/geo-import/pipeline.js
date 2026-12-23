@@ -17,6 +17,7 @@ const crypto = require('crypto');
 const { verifyRawManifest, loadInputs, fingerprint } = require('./inputs');
 const { buildSources } = require('./sources');
 const { buildPlan } = require('./transform');
+const { CORRECTIONS, loadCorrection, addCorrection } = require('./corrections');
 const { validatePlan } = require('./validate');
 const { MemoryStore } = require('./store-memory');
 const { commitBatch } = require('./commit');
@@ -39,19 +40,22 @@ function sourceRowCounts(parseLog) {
   return out;
 }
 
-function prepare({ root, overlay = null, expected = null }) {
+/** `expected` marks the real data, which always gets the approved corrections. Tests on synthetic data pass their own, or none. */
+function prepare({ root, overlay = null, expected = null, corrections = expected ? CORRECTIONS : [] }) {
   const manifest = verifyRawManifest(root);
   const inputs = loadInputs(root, overlay);
   const plan = buildPlan(inputs);
   const sources = buildSources(manifest, sourceRowCounts(inputs.parseLog));
   plan.tables.geo_sources = sources.rows;
   sources.errors.forEach((e) => plan.issue('ERROR', 'SOURCE', e));
+  const loadedCorrections = corrections.map((c) => loadCorrection(c, { root, inputs }));
+  loadedCorrections.forEach((c) => addCorrection(plan, c));
   if (!manifest.ok) {
     plan.issue('ERROR', 'PREFLIGHT', `raw manifest: ${manifest.matched}/${manifest.entries} match; mismatched ${manifest.mismatched.join(', ') || 0}; missing ${manifest.missing.join(', ') || 0}; unlisted ${manifest.unlisted.join(', ') || 0}`);
   }
   if (expected && manifest.entries !== expected.rawManifestEntries) plan.issue('ERROR', 'PREFLIGHT', `raw manifest lists ${manifest.entries} files, expected ${expected.rawManifestEntries}`);
   const report = validatePlan(plan, { expected });
-  return { manifest, inputs, plan, report, files: fingerprint(inputs) };
+  return { manifest, inputs, plan, report, files: fingerprint(inputs, loadedCorrections) };
 }
 
 function batchRow(publicId, files, report, runBy) {
@@ -71,8 +75,8 @@ function batchRow(publicId, files, report, runBy) {
   };
 }
 
-async function dryRunOffline({ root, overlay = null, expected = null, reportDir = null, runBy = 'geo-import offline dry-run' }) {
-  const prepared = prepare({ root, overlay, expected });
+async function dryRunOffline({ root, overlay = null, expected = null, corrections, reportDir = null, runBy = 'geo-import offline dry-run' }) {
+  const prepared = prepare({ root, overlay, expected, corrections });
   const { plan, report, files, manifest } = prepared;
   const batchPublicId = crypto.randomUUID();
   const store = new MemoryStore();
@@ -84,7 +88,7 @@ async function dryRunOffline({ root, overlay = null, expected = null, reportDir 
   } else {
     try {
       const res = await commitBatch({ store, plan, report, batchPublicId, files });
-      simulation = { ok: true, written: res.written };
+      simulation = { ok: true, written: res.written, corrections: res.corrections };
       verification = await verifyBatch({ store, batchPublicId, plan, report });
     } catch (err) {
       simulation = { ok: false, error: err.message };

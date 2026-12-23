@@ -101,6 +101,11 @@ function previewMarkdown(ctx) {
   }
   out.push('## 7. Name aliases', '');
   out.push(table(['Entity . kind . trust', 'Aliases'], Object.entries(s.aliases).map(([k, v]) => [k, v])), '');
+  const batches = (ctx.plan && ctx.plan.tables.geo_import_batches) || [];
+  if (batches.length) {
+    out.push('### Approved corrections (written in the same transaction, each under its own batch)', '');
+    out.push(table(['Batch', 'Label', 'Rows', 'File'], batches.map((b) => [b.key, b.values.label, s.corrections[b.key], b.file])), '');
+  }
   out.push('## 8. GP coordinates', '');
   out.push(table(['Measure', 'Value'], Object.entries(s.gpCoordinates).map(([k, v]) => [k, v])), '');
   out.push('## 9. Errors', '');
@@ -116,6 +121,7 @@ function previewMarkdown(ctx) {
   else {
     out.push(`- Result: **${simulation.ok ? 'committed in memory, all critical checks passed' : `failed: ${simulation.error}`}**`);
     if (simulation.written) out.push(`- Rows written in memory: ${fmt(Object.values(simulation.written).reduce((a, b) => a + b, 0))}`);
+    for (const [key, c] of Object.entries(simulation.corrections || {})) out.push(`- Rows of correction ${key}: ${fmt(c.written)}, under batch id ${c.id}`);
     if (verification) out.push(`- Field-by-field verification: ${verification.ok ? 'OK' : 'FAILED'}; ${fmt(verification.differences.length)} difference(s); ${verification.checks.filter((c) => !c.ok).length} failed check(s)`);
   }
   if (staging) {

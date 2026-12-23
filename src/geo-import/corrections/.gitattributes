@@ -1,0 +1,2 @@
+# Approved files are pinned by SHA-256 (corrections.js): git must never change their line endings.
+*.json -text

@@ -2,7 +2,8 @@
 
 /**
  * geo:verify (proposal §11.2 step 7, §12.4). Compares what a committed batch
- * wrote with the plan rebuilt from the same files, field by field.
+ * wrote, with its approved corrections, with the plan rebuilt from the same
+ * files, field by field.
  * Read-only on the store.
  */
 
@@ -58,9 +59,20 @@ async function verifyBatch({ store, batchPublicId, plan, report }) {
   const batch = await store.findOne('geo_import_batches', { public_id: batchPublicId });
   if (!batch) { check('batch exists', true, false); return result; }
   check('batch mode', 'COMMITTED', batch.mode);
+  const batchIds = new Map([[undefined, batch.id]]); // batchKey -> id
+  for (const p of plan.tables.geo_import_batches || []) {
+    const s = await store.findOne('geo_import_batches', { public_id: p.key });
+    check(`correction batch ${p.key}`, 'COMMITTED', s ? s.mode : null);
+    if (!s) continue;
+    batchIds.set(p.key, s.id);
+    for (const [column, value] of Object.entries(p.values)) {
+      if (!APPLY_TIME.has(column) && canon(column, value) !== canon(column, s[column])) result.differences.push({ table: p.table, key: p.key, column, planned: value, stored: s[column] });
+    }
+  }
+  const allIds = [...batchIds.values()];
   const idToKey = await keyIndex(store, batch.id);
   for (const table of GEO_TABLES) {
-    const stored = await store.rows(table, { [batchColumn(table)]: batch.id });
+    const stored = await store.rows(table, { [batchColumn(table)]: allIds });
     const planned = plan.tables[table] || [];
     check(`rows ${table}`, planned.length, stored.length);
     const def = BY_NAME[table];
@@ -88,8 +100,9 @@ async function verifyBatch({ store, batchPublicId, plan, report }) {
         if (APPLY_TIME.has(column)) continue;
         if (canon(column, value) !== canon(column, s[column])) result.differences.push({ table, key: p.key, column, planned: value, stored: s[column] });
       }
+      if (String(s[batchColumn(table)]) !== String(batchIds.get(p.batchKey))) result.differences.push({ table, key: p.key, column: batchColumn(table), planned: p.batchKey || batchPublicId, stored: s[batchColumn(table)] });
       for (const [column, ref] of Object.entries(p.refs)) {
-        if (column === 'source_id' || column === 'entity_id') continue;
+        if ((column === 'source_id' && !p.batchKey) || column === 'entity_id') continue;
         const storedKey = ref.key === null ? null : (idToKey[ref.table] ? idToKey[ref.table].get(s[column]) : undefined);
         if (ref.key !== null && storedKey !== ref.key) result.differences.push({ table, key: p.key, column, planned: ref.key, stored: storedKey });
       }
@@ -100,10 +113,10 @@ async function verifyBatch({ store, batchPublicId, plan, report }) {
   check('field-by-field differences', 0, result.differences.length);
   for (const [key, expected] of Object.entries(report.summary.trust)) {
     const [table, column] = key.split('.');
-    const actual = await store.groupCount(table, column, { [batchColumn(table)]: batch.id });
+    const actual = await store.groupCount(table, column, { [batchColumn(table)]: allIds });
     check(`trust ${key}`, sortDeep(expected), sortDeep(actual));
   }
-  check('review items still OPEN', (plan.tables.geo_review_items || []).length, await store.count('geo_review_items', { batch_id: batch.id, review_status: 'OPEN' }));
+  check('review items still OPEN', (plan.tables.geo_review_items || []).length, await store.count('geo_review_items', { batch_id: allIds, review_status: 'OPEN' }));
   return result;
 }
 

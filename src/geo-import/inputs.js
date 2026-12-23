@@ -123,10 +123,11 @@ function loadInputs(root, overlay = null) {
 }
 
 /** File fingerprints recorded in the batch (and re-checked by commit). */
-function fingerprint(inputs) {
+function fingerprint(inputs, corrections = []) {
   const out = Object.values(inputs.files).map((f) => ({ id: f.id, file: f.rel, fromOverlay: f.fromOverlay, path: f.path, sha256: f.sha256, rows: f.rows.length }));
   out.push({ id: 'parse_log', file: inputs.parseLog.rel, fromOverlay: inputs.parseLog.fromOverlay, path: inputs.parseLog.path, sha256: inputs.parseLog.sha256, rows: null });
   if (inputs.research) out.push({ id: 'research_audit', file: inputs.research.rel, fromOverlay: inputs.research.fromOverlay, path: inputs.research.path, sha256: inputs.research.sha256, rows: null });
+  for (const c of corrections) out.push({ id: c.id, file: c.rel, fromOverlay: false, path: c.path, sha256: c.sha256, rows: null });
   return out;
 }
 

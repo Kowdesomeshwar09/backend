@@ -1,0 +1,208 @@
+{
+ "batch": {
+  "public_id": "56bb34c5-45b1-4806-9615-10c68be6535c",
+  "label": "M2 correction 1: parliamentary constituency name aliases",
+  "snapshot_date": "2026-12-21",
+  "mode": "COMMITTED",
+  "run_by": "M2 correction 1 (owner-approved, see M2_CORRECTION_1_REPORT.md)",
+  "tool_version": "m2-correction 1.0.0",
+  "files": [
+   {
+    "file": "raw/ceo-telangana/pclist.pdf",
+    "sha256": "677094082ff76a23a2346f897f9b7a8f50c857bc1ccb0be477b9ffb758965c75"
+   },
+   {
+    "file": "raw/ceo-telangana/Electors Summary - SSR-2025_Final_Rolls.pdf",
+    "sha256": "986cc81c14c309effd22afa19bb22e6c6aded934322d90dc0c0dcdbfa67676c9"
+   },
+   {
+    "file": "cleaned/parliamentary_constituencies.csv",
+    "sha256": "e0119e3184d083ce172ee7b253c27a4b15d8440b2276d67ec260c1d7b27bb2c3"
+   },
+   {
+    "file": "scripts/build_clean.py",
+    "sha256": "18f0a39489806d223a7706a6c4a2ea0896ab0d26cd66d05ae417c6c94d406e00"
+   }
+  ],
+  "counts": {
+   "geo_name_aliases": 4,
+   "geo_review_items": 4
+  }
+ },
+ "aliases": [
+  {
+   "pc_no": "5",
+   "alias": "Zaheerabad",
+   "alias_search_key": "ZAHEERABAD",
+   "language": "en",
+   "alias_kind": "SPELLING_VARIANT",
+   "verification_status": "UNVERIFIED",
+   "source_code": "CEO_PCLIST",
+   "basis": "Spelling printed for PC 5 in the CEO list pclist.pdf, page 1. It differs from the stored name; the official spelling is not confirmed"
+  },
+  {
+   "pc_no": "13",
+   "alias": "NALLAGONDA",
+   "alias_search_key": "NALLAGONDA",
+   "language": "en",
+   "alias_kind": "SPELLING_VARIANT",
+   "verification_status": "UNVERIFIED",
+   "source_code": "CEO_PCLIST",
+   "basis": "Spelling printed for PC 13 in the CEO list pclist.pdf, page 2. It differs from the stored name; the official spelling is not confirmed"
+  },
+  {
+   "pc_no": "14",
+   "alias": "Bhuvangiri",
+   "alias_search_key": "BHUVANGIRI",
+   "language": "en",
+   "alias_kind": "SPELLING_VARIANT",
+   "verification_status": "UNVERIFIED",
+   "source_code": "CEO_PCLIST",
+   "basis": "Spelling printed for PC 14 in the CEO list pclist.pdf, page 2. It differs from the stored name; the official spelling is not confirmed"
+  },
+  {
+   "pc_no": "16",
+   "alias": "Mahaboobabad",
+   "alias_search_key": "MAHABOOBABAD",
+   "language": "en",
+   "alias_kind": "SPELLING_VARIANT",
+   "verification_status": "UNVERIFIED",
+   "source_code": "CEO_PCLIST",
+   "basis": "Spelling printed for PC 16 in the CEO list pclist.pdf, page 3. It differs from the stored name; the official spelling is not confirmed"
+  }
+ ],
+ "review_items": [
+  {
+   "pc_no": "5",
+   "item_type": "PC_NAME_DISCREPANCY",
+   "severity": "OPEN",
+   "source_file": "raw/ceo-telangana/pclist.pdf",
+   "source_row": {
+    "pc_no": "5",
+    "printed_in_source": "5-Zaheerabad",
+    "page": 1,
+    "source_code": "CEO_PCLIST",
+    "source_sha256": "677094082ff76a23a2346f897f9b7a8f50c857bc1ccb0be477b9ffb758965c75",
+    "alias": "Zaheerabad",
+    "canonical_name_en": "Zahirabad",
+    "canonical_name_is_from_this_file": false,
+    "canonical_name_origin": "PC_NAMES table in scripts/build_clean.py, carried through cleaned/parliamentary_constituencies.csv; that spelling is not printed in raw/ceo-telangana/pclist.pdf",
+    "other_evidence": [
+     {
+      "file": "raw/ceo-telangana/Electors Summary - SSR-2025_Final_Rolls.pdf",
+      "page": 2,
+      "ac_no": "38",
+      "text": "Zahirabad (SC)",
+      "note": "an assembly constituency of the same name, not the parliamentary constituency"
+     },
+     {
+      "source_code": "TGRAC_L27_VILLAGES",
+      "field": "Parliament",
+      "text": "ZAHIRABAD",
+      "note": "GIS spelling, not an official list"
+     }
+    ]
+   },
+   "recommended_resolution": "Confirm the official English name of PC 5 with the CEO, Telangana or the ECI. Until then name_en stays \"Zahirabad\" and \"Zaheerabad\" is an UNVERIFIED alias"
+  },
+  {
+   "pc_no": "13",
+   "item_type": "PC_NAME_DISCREPANCY",
+   "severity": "OPEN",
+   "source_file": "raw/ceo-telangana/pclist.pdf",
+   "source_row": {
+    "pc_no": "13",
+    "printed_in_source": "13-NALLAGONDA",
+    "page": 2,
+    "source_code": "CEO_PCLIST",
+    "source_sha256": "677094082ff76a23a2346f897f9b7a8f50c857bc1ccb0be477b9ffb758965c75",
+    "alias": "NALLAGONDA",
+    "canonical_name_en": "Nalgonda",
+    "canonical_name_is_from_this_file": false,
+    "canonical_name_origin": "PC_NAMES table in scripts/build_clean.py, carried through cleaned/parliamentary_constituencies.csv; that spelling is not printed in raw/ceo-telangana/pclist.pdf",
+    "other_evidence": [
+     {
+      "file": "raw/ceo-telangana/Electors Summary - SSR-2025_Final_Rolls.pdf",
+      "page": 4,
+      "ac_no": "92",
+      "text": "Nalgonda",
+      "note": "an assembly constituency of the same name, not the parliamentary constituency"
+     },
+     {
+      "source_code": "TGRAC_L27_VILLAGES",
+      "field": "Parliament",
+      "text": "NALGONDA",
+      "note": "GIS spelling, not an official list"
+     }
+    ]
+   },
+   "recommended_resolution": "Confirm the official English name of PC 13 with the CEO, Telangana or the ECI. Until then name_en stays \"Nalgonda\" and \"NALLAGONDA\" is an UNVERIFIED alias"
+  },
+  {
+   "pc_no": "14",
+   "item_type": "PC_NAME_DISCREPANCY",
+   "severity": "OPEN",
+   "source_file": "raw/ceo-telangana/pclist.pdf",
+   "source_row": {
+    "pc_no": "14",
+    "printed_in_source": "14-Bhuvangiri",
+    "page": 2,
+    "source_code": "CEO_PCLIST",
+    "source_sha256": "677094082ff76a23a2346f897f9b7a8f50c857bc1ccb0be477b9ffb758965c75",
+    "alias": "Bhuvangiri",
+    "canonical_name_en": "Bhongir",
+    "canonical_name_is_from_this_file": false,
+    "canonical_name_origin": "PC_NAMES table in scripts/build_clean.py, carried through cleaned/parliamentary_constituencies.csv; that spelling is not printed in raw/ceo-telangana/pclist.pdf",
+    "other_evidence": [
+     {
+      "file": "raw/ceo-telangana/Electors Summary - SSR-2025_Final_Rolls.pdf",
+      "page": 4,
+      "ac_no": "94",
+      "text": "Bhongir",
+      "note": "an assembly constituency of the same name, not the parliamentary constituency"
+     },
+     {
+      "source_code": "TGRAC_L27_VILLAGES",
+      "field": "Parliament",
+      "text": "BHUVANAGIRI",
+      "note": "GIS spelling, not an official list"
+     }
+    ]
+   },
+   "recommended_resolution": "Confirm the official English name of PC 14 with the CEO, Telangana or the ECI. Until then name_en stays \"Bhongir\" and \"Bhuvangiri\" is an UNVERIFIED alias"
+  },
+  {
+   "pc_no": "16",
+   "item_type": "PC_NAME_DISCREPANCY",
+   "severity": "OPEN",
+   "source_file": "raw/ceo-telangana/pclist.pdf",
+   "source_row": {
+    "pc_no": "16",
+    "printed_in_source": "16-Mahaboobabad (ST)",
+    "page": 3,
+    "source_code": "CEO_PCLIST",
+    "source_sha256": "677094082ff76a23a2346f897f9b7a8f50c857bc1ccb0be477b9ffb758965c75",
+    "alias": "Mahaboobabad",
+    "canonical_name_en": "Mahabubabad",
+    "canonical_name_is_from_this_file": false,
+    "canonical_name_origin": "PC_NAMES table in scripts/build_clean.py, carried through cleaned/parliamentary_constituencies.csv; that spelling is not printed in raw/ceo-telangana/pclist.pdf",
+    "other_evidence": [
+     {
+      "file": "raw/ceo-telangana/Electors Summary - SSR-2025_Final_Rolls.pdf",
+      "page": 4,
+      "ac_no": "102",
+      "text": "Mahabubabad (ST)",
+      "note": "an assembly constituency of the same name, not the parliamentary constituency"
+     },
+     {
+      "source_code": "TGRAC_L27_VILLAGES",
+      "field": "Parliament",
+      "text": "MAHABUBABAD (ST)",
+      "note": "GIS spelling, not an official list"
+     }
+    ]
+   },
+   "recommended_resolution": "Confirm the official English name of PC 16 with the CEO, Telangana or the ECI. Until then name_en stays \"Mahabubabad\" and \"Mahaboobabad\" is an UNVERIFIED alias"
+  }
+ ]
+}

@@ -106,6 +106,7 @@ async function main(argv, { env = process.env, log = console.log, connectFn = co
     checkTarget({ command: 'commit', database: args.database, batch: args.commit, env });
     return withStore(await connectFn(args.database, env), async (store) => {
       const res = await pipeline.commitDatabase({ store, root: source, overlay, expected: EXPECTED, reportDir, batchPublicId: args.commit, backupFile: args.backup ? path.resolve(args.backup) : null });
+      for (const [key, c] of Object.entries(res.corrections)) log(`correction ${key} (batch id ${c.id}): ${JSON.stringify(c.written)}`);
       log(`committed batch ${args.commit}; verification ${res.verification.ok ? 'OK' : 'FAILED'}; result ${res.file}`);
       return res.verification.ok ? 0 : 1;
     }, log);

@@ -21,7 +21,8 @@ const { teluguProblem, charLength } = require('./text');
 
 /** Columns set when the plan is applied, so absent from planned values. */
 const APPLY_TIME = new Set(['public_id', 'status', 'valid_from', 'valid_to', 'valid_basis', 'first_seen_on', 'last_seen_on',
-  'created_batch_id', 'updated_batch_id', 'batch_id']);
+  'created_batch_id', 'updated_batch_id', 'batch_id',
+  'backup_file', 'started_at', 'finished_at']); // the last three: batch row of a correction
 
 const TRUST_COLUMNS = ['verification_status', 'revenue_division_link_status', 'district_link_status', 'hq_location_status'];
 
@@ -123,6 +124,7 @@ function keyChecks(plan, report) {
 function refChecks(plan, report, keys) {
   for (const rows of Object.values(plan.tables)) {
     for (const row of rows) {
+      if (row.batchKey !== undefined && !(keys.geo_import_batches && keys.geo_import_batches.has(row.batchKey))) report.error('MISSING_MAPPING', `batch ${row.batchKey} is not planned`, where(row));
       for (const [column, ref] of Object.entries(row.refs)) {
         if (ref.key === null || ref.key === undefined) {
           const def = BY_NAME[row.table];
@@ -196,7 +198,7 @@ function relationships(plan) {
 function summarize(plan) {
   const t = (n) => plan.tables[n] || [];
   const rows = Object.fromEntries(INSERT_ORDER.map((n) => [n, t(n).length]));
-  rows.geo_import_batches = 1;
+  rows.geo_import_batches += 1; // the import's own batch; planned batch rows belong to corrections
   const gps = t('gram_panchayats');
   const withCoordinate = gps.filter((r) => r.values.hq_latitude !== null && r.values.hq_latitude !== undefined).length;
   const review = t('geo_review_items');
@@ -210,6 +212,8 @@ function summarize(plan) {
   }
   return {
     rows,
+    corrections: Object.fromEntries(t('geo_import_batches').map((b) => [b.key,
+      countBy(Object.values(plan.tables).flat().filter((r) => r.batchKey === b.key), (r) => r.table)])),
     breakdown: {
       'mandals.mandal_type': sortObj(countBy(t('mandals'), (r) => r.values.mandal_type)),
       'revenue_villages.boundary_status': sortObj(countBy(t('revenue_villages'), (r) => r.values.boundary_status)),
@@ -237,6 +241,7 @@ function summarize(plan) {
 function expectationChecks(summary, expected, report) {
   const pick = (obj, keys) => Object.fromEntries(keys.map((k) => [k, obj[k] === undefined ? 0 : obj[k]]));
   for (const [table, n] of Object.entries(expected.rows)) report.check(`rows ${table}`, n, summary.rows[table]);
+  report.check('rows of approved corrections', expected.corrections, summary.corrections);
   for (const [name, exp] of Object.entries(expected.breakdown)) report.check(`breakdown ${name}`, sortObj(exp), summary.breakdown[name]);
   for (const [k, n] of Object.entries(expected.gpCoordinates)) report.check(`GP coordinates ${k}`, n, summary.gpCoordinates[k]);
   const trustCount = (key, value) => ((summary.trust[key] || {})[value] || 0);

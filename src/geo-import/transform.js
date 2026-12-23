@@ -12,6 +12,8 @@
  *   trust   trust column -> origin class (see TRUST_ORIGINS); validation refuses
  *           any status the origin does not allow, so nothing uncertain can be
  *           written as VERIFIED
+ *   batchKey  only on rows of an approved correction (corrections.js): public_id
+ *           of the correction's own batch row
  *
  * Columns filled when the plan is applied (public_id, status, dates,
  * created_batch_id/batch_id) are not set here.
@@ -855,4 +857,4 @@ function buildPlan(inputs) {
   return plan;
 }
 
-module.exports = { buildPlan, TRUST_ORIGINS, AC_BASIS };
+module.exports = { buildPlan, rowOf, alias, review, TRUST_ORIGINS, AC_BASIS };

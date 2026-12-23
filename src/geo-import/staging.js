@@ -53,7 +53,7 @@ function stagingDdl(table) {
 
 function payloadOf(row) {
   const refs = Object.fromEntries(Object.entries(row.refs).map(([c, r]) => [c, `${r.table}:${r.key}`]));
-  return { table: row.table, key: row.key, values: row.values, refs, trust: row.trust };
+  return { table: row.table, key: row.key, values: row.values, refs, trust: row.trust, ...(row.batchKey ? { batch: row.batchKey } : {}) };
 }
 
 function rowSha(row) {
